@@ -19,6 +19,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/
+COPY supabase/ ./supabase/
 COPY app.py ./
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
