@@ -14,6 +14,8 @@ import {
   Power,
   CheckCircle2,
   Play,
+  Pause,
+  Radio,
   Layers,
   History,
   UserPlus,
@@ -253,11 +255,65 @@ export default function TournamentsView({ notify }) {
       await api.publishTournament(t.id, !t.is_published);
       notify(
         !t.is_published
-          ? "Tournament results published to Homepage Leaderboard"
-          : "Tournament results unpublished from Homepage Leaderboard"
+          ? "Tournament published to Homepage"
+          : "Tournament unpublished from Homepage"
       );
       await loadTournaments();
       if (selectedId === t.id) await loadDetail(t.id);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleToggleTournamentEnable = async (t) => {
+    try {
+      await api.enableTournament(t.id, !t.is_enabled);
+      notify(`Tournament ${!t.is_enabled ? "enabled" : "disabled"}`);
+      await loadTournaments();
+      if (selectedId === t.id) await loadDetail(t.id);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleStartTournament = async (t) => {
+    try {
+      const updated = await api.startTournament(t.id);
+      setDetail(updated);
+      await loadTournaments();
+      const firstLive = (updated.matches || []).find(
+        (m) => m.id === updated.started_match_id || (!m.is_bye && (m.status === "Live" || m.status === "Paused"))
+      );
+      if (firstLive) {
+        setActiveMatch(firstLive);
+        notify(`${t.name} is LIVE on the public homepage!`);
+      } else {
+        notify(`${t.name} started!`);
+      }
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleStartBracketMatch = async (m, startTimer = false) => {
+    try {
+      await api.startTournamentMatch(m.id, { start_timer: startTimer });
+      const fresh = await api.getTournamentDetail(activeTournament.id);
+      setDetail(fresh);
+      const syncedMatch = (fresh.matches || []).find((x) => x.id === m.id) || { ...m, status: "Live" };
+      setActiveMatch(syncedMatch);
+      await loadTournaments();
+      notify(`Match ${m.bracket_slot} is now LIVE on Homepage!`);
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handlePauseBracketMatch = async (m) => {
+    try {
+      await api.pauseTournamentMatch(m.id);
+      await Promise.all([loadDetail(activeTournament.id, true), loadTournaments()]);
+      notify(`Match ${m.bracket_slot} paused (still visible on Homepage as PAUSED)`);
     } catch (err) {
       notify(err.message, "error");
     }
@@ -599,9 +655,21 @@ export default function TournamentsView({ notify }) {
                   >
                     <span className="text-[11px] font-semibold text-zinc-500">
                       {t.completed_matches}/{t.total_matches} bouts •{" "}
-                      {t.is_published ? "Published" : "Unpublished"}
+                      {t.is_enabled ? (t.is_published ? "Live/Public" : "Hidden") : "Disabled"}
                     </span>
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleTournamentEnable(t)}
+                        title={t.is_enabled ? "Disable Tournament" : "Enable Tournament"}
+                        className="p-1.5 rounded-lg text-zinc-600 hover:bg-zinc-200 cursor-pointer"
+                      >
+                        <Power
+                          className={`w-3.5 h-3.5 ${
+                            t.is_enabled ? "text-emerald-600" : "text-red-500"
+                          }`}
+                        />
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleTogglePublish(t)}
@@ -664,29 +732,46 @@ export default function TournamentsView({ notify }) {
                   <h3 className="text-lg font-extrabold mt-1">{activeTournament.name}</h3>
                 </div>
 
-                <div className="inline-flex rounded-xl bg-zinc-900 p-1">
-                  {[
-                    { id: "participants", label: "Participants & Categories", icon: Users },
-                    { id: "bracket", label: "Knockout Bracket", icon: GitBranch },
-                    { id: "history", label: "Match Results & Log", icon: History },
-                  ].map((tabItem) => {
-                    const Icon = tabItem.icon;
-                    return (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {activeTournament.status !== "Completed" &&
+                    activeTournament.is_enabled &&
+                    detail.matches.some((m) => !m.is_bye) && (
                       <button
-                        key={tabItem.id}
                         type="button"
-                        onClick={() => setSubTab(tabItem.id)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                          subTab === tabItem.id
-                            ? "bg-red-600 text-white"
-                            : "text-zinc-300 hover:text-white"
-                        }`}
+                        onClick={() => handleStartTournament(activeTournament)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold uppercase tracking-wide shadow-sm cursor-pointer"
                       >
-                        <Icon className="w-3.5 h-3.5" />
-                        {tabItem.label}
+                        <Radio className="w-3.5 h-3.5" />
+                        {activeTournament.status === "Active"
+                          ? "Open Live Bout"
+                          : "Start Tournament"}
                       </button>
-                    );
-                  })}
+                    )}
+
+                  <div className="inline-flex rounded-xl bg-zinc-900 p-1">
+                    {[
+                      { id: "participants", label: "Participants & Categories", icon: Users },
+                      { id: "bracket", label: "Knockout Bracket", icon: GitBranch },
+                      { id: "history", label: "Match Results & Log", icon: History },
+                    ].map((tabItem) => {
+                      const Icon = tabItem.icon;
+                      return (
+                        <button
+                          key={tabItem.id}
+                          type="button"
+                          onClick={() => setSubTab(tabItem.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                            subTab === tabItem.id
+                              ? "bg-red-600 text-white"
+                              : "text-zinc-300 hover:text-white"
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          {tabItem.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -1195,14 +1280,66 @@ export default function TournamentsView({ notify }) {
 
                                           {/* Footer Action */}
                                           {readyToScore ? (
-                                            <button
-                                              type="button"
-                                              onClick={() => setActiveMatch(m)}
-                                              className="w-full py-1.5 bg-zinc-950 hover:bg-red-600 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                                            >
-                                              <Play className="w-3 h-3" />
-                                              Open Kumite Scoreboard
-                                            </button>
+                                            <div className="flex items-stretch border-t border-zinc-200">
+                                              {m.status === "Live" ? (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setActiveMatch(m)}
+                                                    className="flex-1 py-1.5 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                                  >
+                                                    <Radio className="w-3 h-3 animate-pulse" />
+                                                    Live Scoreboard
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handlePauseBracketMatch(m)}
+                                                    className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-zinc-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                    title="Pause match"
+                                                  >
+                                                    <Pause className="w-3 h-3" />
+                                                    Pause
+                                                  </button>
+                                                </>
+                                              ) : m.status === "Paused" ? (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleStartBracketMatch(m, true)}
+                                                    className="flex-1 py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                                  >
+                                                    <Play className="w-3 h-3" />
+                                                    Resume
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setActiveMatch(m)}
+                                                    className="px-2.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white text-[11px] font-bold cursor-pointer"
+                                                  >
+                                                    Score
+                                                  </button>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleStartBracketMatch(m, false)}
+                                                    className="flex-1 py-1.5 px-2 bg-zinc-950 hover:bg-red-600 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                                                  >
+                                                    <Play className="w-3 h-3" />
+                                                    Start Match
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setActiveMatch(m)}
+                                                    className="px-2.5 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-[11px] font-bold cursor-pointer"
+                                                    title="Open Scoreboard without broadcasting live yet"
+                                                  >
+                                                    Console
+                                                  </button>
+                                                </>
+                                              )}
+                                            </div>
                                           ) : m.status === "Completed" ? (
                                             <div className="px-3 py-1 bg-emerald-50 text-[10px] font-bold text-emerald-800 flex items-center justify-between">
                                               <span className="truncate">
@@ -1580,14 +1717,31 @@ export default function TournamentsView({ notify }) {
         <TournamentMatchScoreboard
           match={activeMatch}
           tournament={activeTournament}
+          serverTime={detail?.server_time}
           onClose={() => setActiveMatch(null)}
-          onConfirmed={async () => {
+          onMatchUpdated={() => {
+            if (activeTournament?.id) loadDetail(activeTournament.id, true);
+          }}
+          onConfirmed={async (res) => {
             const tidToRefresh = activeTournament.id;
-            setActiveMatch(null);
-            await Promise.all([
-              loadDetail(tidToRefresh, true),
+            const [freshDetail] = await Promise.all([
+              api.getTournamentDetail(tidToRefresh),
               loadTournaments(),
             ]);
+            setDetail(freshDetail);
+            if (!res?.champion_declared && res?.next_ready_match?.id) {
+              const nxt = (freshDetail.matches || []).find(
+                (m) => m.id === res.next_ready_match.id
+              );
+              if (nxt) {
+                setActiveMatch(nxt);
+                notify(
+                  `Next bout loaded (${nxt.bracket_slot}: ${nxt.red_name} vs ${nxt.blue_name}). Click Start Match to go LIVE!`
+                );
+                return;
+              }
+            }
+            setActiveMatch(null);
           }}
           notify={notify}
         />

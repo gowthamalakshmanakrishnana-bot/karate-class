@@ -887,6 +887,168 @@ def test_student_photo_upload_and_camera_payload():
     Path(media_resp.path).unlink(missing_ok=True)
 
 
+def test_live_kumite_homepage_timer_and_progression():
+    from backend.models import TournamentMatchScoreUpdate, TournamentStartMatchRequest
+
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    # Public config must never expose service key or database credentials
+    pub_cfg = tour_api.get_public_client_config()
+    assert "service_role" not in str(pub_cfg).lower()
+    assert "realtime_channel" in pub_cfg
+
+    # Ensure 4 active students exist for Weekly & Monthly tests
+    existing_students = api.list_students(
+        search=None, batch_id=None, gender=None, status="Active", created_by_admin_id=None, actor=master_actor
+    )
+    need = max(0, 4 - len(existing_students))
+    batches = api.list_batches(actor=master_actor)
+    bid = batches[0]["id"] if batches else None
+    for idx in range(need):
+        api.create_student(
+            StudentCreate(
+                student_code=f"LIVE-9{idx}",
+                name=f"Live Fighter {idx}",
+                age=17,
+                gender="Male",
+                phone=f"911110000{idx}",
+                joining_date="2026-12-01",
+                batch_id=bid,
+                belt_rank="Black Belt",
+                monthly_fee=1500,
+                status="Active",
+            ),
+            actor=master_actor,
+        )
+    fighters = api.list_students(
+        search=None, batch_id=None, gender=None, status="Active", created_by_admin_id=None, actor=master_actor
+    )[:4]
+    f_ids = [s["id"] for s in fighters]
+
+    # Create independent Weekly and Monthly tournaments
+    weekly = tour_api.create_tournament(
+        TournamentCreate(
+            name="Weekly Live Cup",
+            tournament_type="Weekly",
+            scheduled_date="2026-12-05",
+            pairing_mode="manual",
+            is_enabled=True,
+            is_published=True,
+        ),
+        actor=master_actor,
+    )
+    monthly = tour_api.create_tournament(
+        TournamentCreate(
+            name="Monthly Live Championship",
+            tournament_type="Monthly",
+            scheduled_date="2026-12-05",
+            pairing_mode="manual",
+            is_enabled=True,
+            is_published=True,
+        ),
+        actor=master_actor,
+    )
+    w_id = weekly["tournament"]["id"]
+    m_id = monthly["tournament"]["id"]
+
+    for tid in (w_id, m_id):
+        tour_api.register_participants(
+            tid,
+            TournamentRegisterParticipants(student_ids=f_ids),
+            actor=master_actor,
+        )
+        tour_api.generate_knockout_bracket(
+            tid,
+            TournamentGenerateBracket(pairing_mode="manual", ordered_student_ids=f_ids),
+            actor=master_actor,
+        )
+
+    # Initially no match is Live or Paused -> top homepage live_matches empty
+    pub0 = tour_api.get_public_live_tournaments()
+    assert pub0["live_matches"] == []
+    assert pub0["primary_live_match"] is None
+    assert any(t["id"] == w_id for t in pub0["weekly_tournaments"])
+    assert any(t["id"] == m_id for t in pub0["monthly_tournaments"])
+
+    # Admin clicks START TOURNAMENT on Weekly -> first Semi-Final goes LIVE on Homepage immediately
+    w_started = tour_api.start_tournament(w_id, actor=master_actor)
+    sf1_id = w_started["started_match_id"]
+    assert sf1_id is not None
+
+    pub1 = tour_api.get_public_live_tournaments()
+    assert len(pub1["live_matches"]) == 1
+    assert pub1["primary_live_match"]["id"] == sf1_id
+    assert pub1["primary_live_match"]["status"] == "Live"
+
+    # Admin resumes timer & adds points + penalty -> immediately persisted in live public feed
+    tour_api.resume_tournament_match(sf1_id, actor=master_actor)
+    tour_api.save_live_match_score(
+        sf1_id,
+        TournamentMatchScoreUpdate(
+            red_score=3,
+            blue_score=1,
+            red_ippon=1,
+            blue_yuko=1,
+            red_penalties=1,
+            senshu="Red",
+            duration_seconds=120,
+            elapsed_seconds=5,
+        ),
+        actor=master_actor,
+    )
+    pub2 = tour_api.get_public_live_tournaments()
+    live_m = pub2["primary_live_match"]
+    assert live_m["red_score"] == 3
+    assert live_m["blue_score"] == 1
+    assert live_m["red_penalties"] == 1
+    assert live_m["senshu"] == "Red"
+    assert live_m["timer_state"] == "Running"
+    assert live_m["timer_started_at"] != ""
+
+    # Admin pauses match -> stays visible on Homepage with PAUSED status & preserved timer
+    paused_res = tour_api.pause_tournament_match(sf1_id, actor=master_actor)
+    assert paused_res["status"] == "Paused"
+    pub3 = tour_api.get_public_live_tournaments()
+    assert len(pub3["live_matches"]) == 1
+    assert pub3["primary_live_match"]["status"] == "Paused"
+    assert pub3["primary_live_match"]["timer_state"] == "Paused"
+
+    # Confirm SF1 -> winner advances, next_ready_match (SF2) is returned, live banner hides until SF2 starts
+    conf1 = tour_api.confirm_tournament_match(
+        sf1_id,
+        TournamentMatchConfirm(
+            red_score=3,
+            blue_score=1,
+            red_ippon=1,
+            blue_yuko=1,
+            win_reason="Points (Full Time)",
+        ),
+        actor=master_actor,
+    )
+    assert conf1["next_ready_match"] is not None
+    sf2_id = conf1["next_ready_match"]["id"]
+    pub4 = tour_api.get_public_live_tournaments()
+    assert pub4["live_matches"] == []
+    assert pub4["latest_completed_match"]["id"] == sf1_id
+
+    # Admin starts Monthly match independently -> Monthly bout goes live!
+    m_detail = tour_api.get_tournament_detail(m_id, actor=master_actor)
+    m_sf1 = [m for m in m_detail["matches"] if m["round_number"] == 1][0]
+    tour_api.start_tournament_match(
+        m_sf1["id"],
+        TournamentStartMatchRequest(start_timer=True),
+        actor=master_actor,
+    )
+    pub5 = tour_api.get_public_live_tournaments()
+    assert len(pub5["live_matches"]) == 1
+    assert pub5["primary_live_match"]["tournament_type"] == "Monthly"
+
+    # Clean up temporary test tournaments
+    tour_api.delete_tournament(w_id, actor=master_actor)
+    tour_api.delete_tournament(m_id, actor=master_actor)
+
+
 def test_frontend_dist_exists():
     dist_index = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
     assert dist_index.exists()

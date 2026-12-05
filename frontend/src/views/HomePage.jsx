@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createClient } from "@supabase/supabase-js";
 import {
   Shield,
   ShieldCheck,
@@ -22,6 +23,8 @@ import {
   Crown,
 } from "lucide-react";
 import { api } from "../api";
+import LiveKumiteScoreboardBanner from "../components/LiveKumiteScoreboardBanner";
+import PublicTournamentsSection from "../components/PublicTournamentsSection";
 import StudentAvatar from "../components/StudentAvatar";
 import { formatDateNice, formatTime12h, WEEKDAYS } from "../utils/format";
 
@@ -29,6 +32,7 @@ const NAV_LINKS = [
   { label: "Home", href: "#home" },
   { label: "About Academy", href: "#about" },
   { label: "Training Programs", href: "#programs" },
+  { label: "Tournaments", href: "#tournaments" },
   { label: "Leaderboard", href: "#leaderboard" },
   { label: "Timetable", href: "#timetable" },
   { label: "Class Rules", href: "#rules" },
@@ -101,27 +105,143 @@ export default function HomePage({ onNavigateLogin }) {
     history: [],
   });
   const [rankTab, setRankTab] = useState("overall"); // overall | weekly | monthly
+  const [liveData, setLiveData] = useState({
+    server_time: "",
+    live_matches: [],
+    primary_live_match: null,
+    latest_completed_match: null,
+    weekly_tournaments: [],
+    monthly_tournaments: [],
+    completed_tournaments: [],
+  });
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
   const dropdownRef = useRef(null);
+  const refreshTimerRef = useRef(null);
+
+  const refreshLiveTournaments = useCallback(async () => {
+    try {
+      const [liveRes, lbRes] = await Promise.all([
+        api.getPublicLiveTournaments().catch(() => null),
+        api.getPublicLeaderboard().catch(() => null),
+      ]);
+      if (liveRes) {
+        setLiveData(liveRes);
+        if (liveRes.server_time) {
+          const parsed = Date.parse(liveRes.server_time);
+          if (!Number.isNaN(parsed)) {
+            setClockOffsetMs(parsed - Date.now());
+          }
+        }
+      }
+      if (lbRes) setLeaderboard(lbRes);
+    } catch {
+      // ignore transient refresh failure
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
+    let supabaseClient = null;
+    let channel = null;
+
+    const scheduleRealtimeRefresh = () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        if (active) refreshLiveTournaments();
+      }, 80);
+    };
+
     Promise.all([
       api.getPublicHome(),
       api.getPublicLeaderboard().catch(() => null),
+      api.getPublicLiveTournaments().catch(() => null),
+      api.getPublicConfig().catch(() => null),
     ])
-      .then(([res, lb]) => {
+      .then(([res, lb, liveRes, cfg]) => {
         if (!active) return;
         if (res) setHomeData(res);
         if (lb) setLeaderboard(lb);
+        if (liveRes) {
+          setLiveData(liveRes);
+          if (liveRes.server_time) {
+            const parsed = Date.parse(liveRes.server_time);
+            if (!Number.isNaN(parsed)) setClockOffsetMs(parsed - Date.now());
+          }
+        }
+
+        if (cfg?.realtime_enabled && cfg.supabase_url && cfg.supabase_anon_key) {
+          try {
+            supabaseClient = createClient(cfg.supabase_url, cfg.supabase_anon_key, {
+              auth: { persistSession: false, autoRefreshToken: false },
+            });
+            channel = supabaseClient
+              .channel(cfg.realtime_channel || "karate_live_tournaments")
+              .on("broadcast", { event: "live_update" }, scheduleRealtimeRefresh)
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournaments" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournament_matches" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournament_match_scores" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournament_rounds" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournament_match_results" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournament_participants" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "tournament_history" },
+                scheduleRealtimeRefresh
+              )
+              .subscribe((status) => {
+                if (active) setRealtimeConnected(status === "SUBSCRIBED");
+              });
+          } catch {
+            if (active) setRealtimeConnected(false);
+          }
+        }
       })
       .catch(() => {})
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      if (channel && supabaseClient) {
+        supabaseClient.removeChannel(channel);
+      }
     };
-  }, []);
+  }, [refreshLiveTournaments]);
+
+  // Resilient sync fallback when Realtime is disconnected or device wakes from sleep
+  useEffect(() => {
+    const iv = setInterval(() => {
+      refreshLiveTournaments();
+    }, realtimeConnected ? 15000 : 3500);
+    return () => clearInterval(iv);
+  }, [realtimeConnected, refreshLiveTournaments]);
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -329,6 +449,13 @@ export default function HomePage({ onNavigateLogin }) {
         )}
       </header>
 
+      {/* LIVE KUMITE TOURNAMENT SCORECARD (Shown Automatically Above Hero When Live or Paused) */}
+      <LiveKumiteScoreboardBanner
+        liveMatches={liveData.live_matches}
+        clockOffsetMs={clockOffsetMs}
+        realtimeConnected={realtimeConnected}
+      />
+
       {/* HERO BANNER */}
       <section
         id="home"
@@ -505,6 +632,9 @@ export default function HomePage({ onNavigateLogin }) {
           </div>
         </div>
       </section>
+
+      {/* LIVE & SCHEDULED KUMITE TOURNAMENTS WITH TABS & BRACKET */}
+      <PublicTournamentsSection liveData={liveData} />
 
       {/* PUBLIC KUMITE LEADERBOARD & CHAMPIONS */}
       <section id="leaderboard" className="py-16 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full space-y-8">

@@ -306,6 +306,80 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
             "ALTER TABLE kumite_matches ADD COLUMN tournament_id INTEGER REFERENCES tournaments(id) ON DELETE SET NULL;"
         )
 
+    tm_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tournament_matches)").fetchall()}
+    if "started_at" not in tm_cols:
+        conn.execute("ALTER TABLE tournament_matches ADD COLUMN started_at TEXT NOT NULL DEFAULT '';")
+    if "paused_at" not in tm_cols:
+        conn.execute("ALTER TABLE tournament_matches ADD COLUMN paused_at TEXT NOT NULL DEFAULT '';")
+
+    tms_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tournament_match_scores)").fetchall()}
+    if "timer_state" not in tms_cols:
+        conn.execute(
+            "ALTER TABLE tournament_match_scores ADD COLUMN timer_state TEXT NOT NULL DEFAULT 'Idle';"
+        )
+    if "timer_started_at" not in tms_cols:
+        conn.execute(
+            "ALTER TABLE tournament_match_scores ADD COLUMN timer_started_at TEXT NOT NULL DEFAULT '';"
+        )
+
+    tm_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tournament_matches'"
+    ).fetchone()
+    if tm_sql_row and "'Paused'" not in (tm_sql_row["sql"] or ""):
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.executescript(
+            """
+            CREATE TABLE tournament_matches_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+                category_id INTEGER REFERENCES tournament_categories(id) ON DELETE SET NULL,
+                round_id INTEGER NOT NULL REFERENCES tournament_rounds(id) ON DELETE CASCADE,
+                round_number INTEGER NOT NULL,
+                match_order INTEGER NOT NULL DEFAULT 0,
+                bracket_slot TEXT NOT NULL DEFAULT '',
+                next_match_id INTEGER REFERENCES tournament_matches_new(id) ON DELETE SET NULL,
+                next_corner TEXT NOT NULL DEFAULT '' CHECK (next_corner IN ('', 'Red', 'Blue')),
+                red_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+                blue_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+                winner_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+                loser_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+                winner_corner TEXT NOT NULL DEFAULT 'None' CHECK (winner_corner IN ('None', 'Red', 'Blue')),
+                win_reason TEXT NOT NULL DEFAULT '',
+                is_bye INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Bye')),
+                started_at TEXT NOT NULL DEFAULT '',
+                paused_at TEXT NOT NULL DEFAULT '',
+                confirmed_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                created_by_role TEXT NOT NULL DEFAULT '',
+                created_by_id INTEGER,
+                created_by_name TEXT NOT NULL DEFAULT '',
+                updated_by_role TEXT NOT NULL DEFAULT '',
+                updated_by_id INTEGER,
+                updated_by_name TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO tournament_matches_new (
+                id, tournament_id, category_id, round_id, round_number, match_order,
+                bracket_slot, next_match_id, next_corner, red_student_id, blue_student_id,
+                winner_student_id, loser_student_id, winner_corner, win_reason, is_bye,
+                status, started_at, paused_at, confirmed_at, created_at,
+                created_by_role, created_by_id, created_by_name,
+                updated_by_role, updated_by_id, updated_by_name
+            )
+            SELECT
+                id, tournament_id, category_id, round_id, round_number, match_order,
+                bracket_slot, next_match_id, next_corner, red_student_id, blue_student_id,
+                winner_student_id, loser_student_id, winner_corner, win_reason, is_bye,
+                status, COALESCE(started_at, ''), COALESCE(paused_at, ''), confirmed_at, created_at,
+                COALESCE(created_by_role, ''), created_by_id, COALESCE(created_by_name, ''),
+                COALESCE(updated_by_role, ''), updated_by_id, COALESCE(updated_by_name, '')
+            FROM tournament_matches;
+            DROP TABLE tournament_matches;
+            ALTER TABLE tournament_matches_new RENAME TO tournament_matches;
+            """
+        )
+        conn.execute("PRAGMA foreign_keys = ON;")
+
 
 def _ensure_audit_columns_sqlite(conn: sqlite3.Connection) -> None:
     for table in AUDIT_TABLES:
@@ -414,6 +488,10 @@ def _init_postgres(conn: PgCompatConnection) -> None:
     ]
     for stmt in alter_statements:
         conn.execute(stmt)
+
+    realtime_migration = BASE_DIR / "supabase" / "migrations" / "003_live_tournament_realtime.sql"
+    if realtime_migration.exists():
+        conn.executescript(realtime_migration.read_text(encoding="utf-8"))
 
     _seed_system_defaults(conn)
     conn.commit()
@@ -693,7 +771,9 @@ def _init_sqlite(conn: sqlite3.Connection) -> None:
             winner_corner TEXT NOT NULL DEFAULT 'None' CHECK (winner_corner IN ('None', 'Red', 'Blue')),
             win_reason TEXT NOT NULL DEFAULT '',
             is_bye INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Completed', 'Bye')),
+            status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Bye')),
+            started_at TEXT NOT NULL DEFAULT '',
+            paused_at TEXT NOT NULL DEFAULT '',
             confirmed_at TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
@@ -714,6 +794,8 @@ def _init_sqlite(conn: sqlite3.Connection) -> None:
             senshu TEXT NOT NULL DEFAULT 'None' CHECK (senshu IN ('None', 'Red', 'Blue')),
             duration_seconds INTEGER NOT NULL DEFAULT 120,
             elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+            timer_state TEXT NOT NULL DEFAULT 'Idle' CHECK (timer_state IN ('Idle', 'Running', 'Paused', 'Finished')),
+            timer_started_at TEXT NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );

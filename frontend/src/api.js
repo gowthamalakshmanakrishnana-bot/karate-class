@@ -73,6 +73,8 @@ export const api = {
   // Public Homepage & Auth
   getPublicHome: () => request("/public/home", { skipAuthRedirect: true }),
   getPublicLeaderboard: () => request("/public/leaderboard", { skipAuthRedirect: true }),
+  getPublicConfig: () => request("/public/config", { skipAuthRedirect: true }),
+  getPublicLiveTournaments: () => request("/public/live-tournaments", { skipAuthRedirect: true }),
   getAuthStatus: () => request("/auth/status", { skipAuthRedirect: true }),
   masterSetup: (data) =>
     request("/auth/master-setup", {
@@ -238,6 +240,13 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ is_published }),
     }),
+  enableTournament: (id, is_enabled) =>
+    request(`/tournaments/${id}/enable`, {
+      method: "PUT",
+      body: JSON.stringify({ is_enabled }),
+    }),
+  startTournament: (id) =>
+    request(`/tournaments/${id}/start`, { method: "POST" }),
   deleteTournament: (id) => request(`/tournaments/${id}`, { method: "DELETE" }),
 
   createTournamentCategory: (id, data) =>
@@ -278,6 +287,17 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(data),
     }),
+  startTournamentMatch: (matchId, data = {}) =>
+    request(`/tournaments/matches/${matchId}/start`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  pauseTournamentMatch: (matchId) =>
+    request(`/tournaments/matches/${matchId}/pause`, { method: "POST" }),
+  resumeTournamentMatch: (matchId) =>
+    request(`/tournaments/matches/${matchId}/resume`, { method: "POST" }),
+  finishTournamentMatchTimer: (matchId) =>
+    request(`/tournaments/matches/${matchId}/finish`, { method: "POST" }),
   confirmTournamentMatch: (matchId, data) =>
     request(`/tournaments/matches/${matchId}/confirm`, {
       method: "POST",

@@ -281,6 +281,7 @@ class TournamentMatchScoreUpdate(BaseModel):
     senshu: Literal["None", "Red", "Blue"] = "None"
     duration_seconds: int = Field(120, ge=0)
     elapsed_seconds: int = Field(0, ge=0)
+    timer_state: Optional[Literal["Idle", "Running", "Paused", "Finished"]] = None
     notes: str = Field("", max_length=300)
 
 
@@ -298,3 +299,12 @@ class TournamentMatchCorrect(TournamentMatchConfirm):
 
 class TournamentPublishUpdate(BaseModel):
     is_published: bool
+
+
+class TournamentEnableUpdate(BaseModel):
+    is_enabled: bool
+
+
+class TournamentStartMatchRequest(BaseModel):
+    start_timer: bool = False
+    duration_seconds: Optional[int] = Field(None, ge=10, le=3600)

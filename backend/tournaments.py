@@ -4,12 +4,14 @@ import os
 import random
 import re
 import sqlite3
+import threading
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -18,6 +20,7 @@ from .database import DB_PATH, get_connection
 from .models import (
     TournamentCategoryCreate,
     TournamentCreate,
+    TournamentEnableUpdate,
     TournamentGenerateBracket,
     TournamentMatchConfirm,
     TournamentMatchCorrect,
@@ -26,6 +29,7 @@ from .models import (
     TournamentPublishUpdate,
     TournamentRegisterParticipants,
     TournamentSettingsUpdate,
+    TournamentStartMatchRequest,
     TournamentUpdate,
 )
 
@@ -86,6 +90,85 @@ def _get_tournament_settings_map(conn: sqlite3.Connection) -> Dict[str, bool]:
     }
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _compute_match_clock(row: Dict[str, Any], default_duration: int = 120) -> Dict[str, Any]:
+    duration = int(row.get("duration_seconds") if row.get("duration_seconds") is not None else default_duration)
+    elapsed_base = max(0, int(row.get("elapsed_seconds") or 0))
+    timer_state = str(row.get("timer_state") or "Idle")
+    timer_started_at = str(row.get("timer_started_at") or "")
+    effective_elapsed = float(elapsed_base)
+    if timer_state == "Running":
+        started_dt = _parse_iso_utc(timer_started_at)
+        if started_dt is not None:
+            delta = max(0.0, (datetime.now(timezone.utc) - started_dt).total_seconds())
+            effective_elapsed = min(float(duration), float(elapsed_base) + delta)
+    remaining = max(0, math.ceil(float(duration) - effective_elapsed))
+    return {
+        "duration_seconds": duration,
+        "elapsed_seconds": elapsed_base,
+        "effective_elapsed_seconds": int(min(duration, round(effective_elapsed))),
+        "remaining_seconds": remaining,
+        "timer_state": timer_state,
+        "timer_started_at": timer_started_at,
+    }
+
+
+def _broadcast_live_update(event_name: str, payload: Optional[Dict[str, Any]] = None) -> None:
+    """Push a real-time notification via Supabase Realtime Broadcast API without blocking request latency."""
+    supabase_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+    service_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if not supabase_url or not service_key:
+        return
+
+    body = {
+        "messages": [
+            {
+                "topic": "karate_live_tournaments",
+                "event": "live_update",
+                "payload": {
+                    "event": event_name,
+                    "sent_at": _utc_now_iso(),
+                    **(payload or {}),
+                },
+            }
+        ]
+    }
+    headers = {
+        "apikey": service_key,
+        "Authorization": f"Bearer {service_key}",
+        "Content-Type": "application/json",
+    }
+
+    def _send() -> None:
+        try:
+            with httpx.Client(timeout=2.5) as client:
+                client.post(f"{supabase_url}/realtime/v1/api/broadcast", headers=headers, json=body)
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
+
+
 def _recompute_round_statuses(conn: sqlite3.Connection, tournament_id: int) -> None:
     rounds = conn.execute(
         "SELECT id FROM tournament_rounds WHERE tournament_id = ? ORDER BY round_number ASC",
@@ -101,7 +184,7 @@ def _recompute_round_statuses(conn: sqlite3.Connection, tournament_id: int) -> N
         statuses = {m["status"] for m in matches}
         if statuses.issubset({"Completed", "Bye"}):
             new_status = "Completed"
-        elif "Live" in statuses or "Completed" in statuses:
+        elif "Live" in statuses or "Paused" in statuses or "Completed" in statuses:
             new_status = "In Progress"
         else:
             new_status = "Pending"
@@ -887,6 +970,8 @@ def get_tournament_detail(
                        COALESCE(ms.senshu, 'None') AS senshu,
                        COALESCE(ms.duration_seconds, ?) AS duration_seconds,
                        COALESCE(ms.elapsed_seconds, 0) AS elapsed_seconds,
+                       COALESCE(ms.timer_state, 'Idle') AS timer_state,
+                       COALESCE(ms.timer_started_at, '') AS timer_started_at,
                        COALESCE(ms.notes, '') AS score_notes
                 FROM tournament_matches m
                 LEFT JOIN students rs ON m.red_student_id = rs.id
@@ -899,6 +984,11 @@ def get_tournament_detail(
                 (t["match_duration_seconds"], tournament_id),
             ).fetchall()
         )
+        for m_item in matches:
+            clk = _compute_match_clock(m_item, int(t["match_duration_seconds"]))
+            m_item["remaining_seconds"] = clk["remaining_seconds"]
+            m_item["timer_state"] = clk["timer_state"]
+            m_item["timer_started_at"] = clk["timer_started_at"]
 
         results_log = _dict_rows(
             conn.execute(
@@ -918,6 +1008,7 @@ def get_tournament_detail(
         )
 
         return {
+            "server_time": _utc_now_iso(),
             "tournament": t,
             "categories": categories,
             "participants": participants,
@@ -1004,7 +1095,133 @@ def toggle_tournament_publish(
             raise HTTPException(status_code=404, detail="Tournament not found.")
         recompute_leaderboard_and_history(conn)
         conn.commit()
+        _broadcast_live_update("tournament_publish", {"tournament_id": tournament_id})
         return {"id": tournament_id, "is_published": payload.is_published}
+    finally:
+        conn.close()
+
+
+@router.put("/api/tournaments/{tournament_id}/enable")
+def toggle_tournament_enable(
+    tournament_id: int,
+    payload: TournamentEnableUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE tournaments SET is_enabled = ?, updated_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                1 if payload.is_enabled else 0,
+                actor["role"],
+                actor["id"],
+                _actor_label(actor),
+                tournament_id,
+            ),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        conn.commit()
+        _broadcast_live_update("tournament_enable", {"tournament_id": tournament_id})
+        return {"id": tournament_id, "is_enabled": payload.is_enabled}
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/{tournament_id}/start")
+def start_tournament(
+    tournament_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    """Activate tournament and put the first ready match live for immediate homepage scoreboard display."""
+    conn = get_connection()
+    try:
+        t = conn.execute("SELECT * FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
+        if not t:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        if not bool(t["is_enabled"]):
+            raise HTTPException(status_code=400, detail="Enable this tournament before starting it.")
+        if t["status"] == "Completed":
+            raise HTTPException(status_code=400, detail="Tournament is already completed.")
+
+        total_bouts = conn.execute(
+            "SELECT COUNT(*) AS c FROM tournament_matches WHERE tournament_id = ? AND is_bye = 0",
+            (tournament_id,),
+        ).fetchone()["c"]
+        if total_bouts == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Generate the knockout bracket before starting the tournament.",
+            )
+
+        lbl = _actor_label(actor)
+        now_iso = _utc_now_iso()
+        conn.execute(
+            """
+            UPDATE tournaments
+            SET status = 'Active', is_published = 1, updated_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (actor["role"], actor["id"], lbl, tournament_id),
+        )
+
+        # Ensure a match is Live/Paused so homepage live scoreboard appears right away
+        active_match = conn.execute(
+            """
+            SELECT id FROM tournament_matches
+            WHERE tournament_id = ? AND is_bye = 0 AND status IN ('Live', 'Paused')
+            ORDER BY round_number ASC, match_order ASC
+            LIMIT 1
+            """,
+            (tournament_id,),
+        ).fetchone()
+        started_match_id = active_match["id"] if active_match else None
+
+        if not active_match:
+            first_ready = conn.execute(
+                """
+                SELECT id FROM tournament_matches
+                WHERE tournament_id = ? AND is_bye = 0 AND status = 'Scheduled'
+                  AND red_student_id IS NOT NULL AND blue_student_id IS NOT NULL
+                ORDER BY round_number ASC, match_order ASC
+                LIMIT 1
+                """,
+                (tournament_id,),
+            ).fetchone()
+            if first_ready:
+                started_match_id = first_ready["id"]
+                conn.execute(
+                    """
+                    UPDATE tournament_matches
+                    SET status = 'Live', started_at = ?, paused_at = '',
+                        updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+                    WHERE id = ?
+                    """,
+                    (now_iso, actor["role"], actor["id"], lbl, started_match_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO tournament_match_scores (match_id, duration_seconds, timer_state)
+                    VALUES (?, ?, 'Idle')
+                    ON CONFLICT(match_id) DO NOTHING
+                    """,
+                    (started_match_id, int(t["match_duration_seconds"] or 120)),
+                )
+
+        _recompute_round_statuses(conn, tournament_id)
+        conn.commit()
+        _broadcast_live_update(
+            "tournament_started",
+            {"tournament_id": tournament_id, "match_id": started_match_id},
+        )
+        detail = get_tournament_detail(tournament_id, actor=actor)
+        detail["started_match_id"] = started_match_id
+        return detail
     finally:
         conn.close()
 
@@ -1542,13 +1759,30 @@ def update_manual_pairings(
 def _upsert_match_scores(
     conn: sqlite3.Connection, match_id: int, payload: TournamentMatchScoreUpdate
 ) -> None:
+    timer_state = getattr(payload, "timer_state", None)
+    now_iso = _utc_now_iso()
+    existing = conn.execute(
+        "SELECT timer_state, timer_started_at FROM tournament_match_scores WHERE match_id = ?",
+        (match_id,),
+    ).fetchone()
+
+    resolved_state = timer_state or (existing["timer_state"] if existing and existing["timer_state"] else "Idle")
+    if resolved_state == "Running":
+        if existing and existing["timer_state"] == "Running" and existing["timer_started_at"] and timer_state is None:
+            resolved_started = existing["timer_started_at"]
+        else:
+            resolved_started = now_iso
+    else:
+        resolved_started = ""
+
     conn.execute(
         """
         INSERT INTO tournament_match_scores (
             match_id, red_score, blue_score, red_yuko, red_wazaari, red_ippon,
             blue_yuko, blue_wazaari, blue_ippon, red_penalties, blue_penalties,
-            senshu, duration_seconds, elapsed_seconds, notes, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            senshu, duration_seconds, elapsed_seconds, timer_state, timer_started_at,
+            notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
         ON CONFLICT(match_id) DO UPDATE SET
             red_score = excluded.red_score,
             blue_score = excluded.blue_score,
@@ -1563,6 +1797,8 @@ def _upsert_match_scores(
             senshu = excluded.senshu,
             duration_seconds = excluded.duration_seconds,
             elapsed_seconds = excluded.elapsed_seconds,
+            timer_state = excluded.timer_state,
+            timer_started_at = excluded.timer_started_at,
             notes = excluded.notes,
             updated_at = datetime('now')
         """,
@@ -1581,6 +1817,8 @@ def _upsert_match_scores(
             payload.senshu,
             payload.duration_seconds,
             payload.elapsed_seconds,
+            resolved_state,
+            resolved_started,
             payload.notes.strip(),
         ),
     )
@@ -1777,7 +2015,7 @@ def save_live_match_score(
     match_id: int,
     payload: TournamentMatchScoreUpdate,
     actor: Dict[str, Any] = Depends(require_any_admin),
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     conn = get_connection()
     try:
         m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
@@ -1786,14 +2024,268 @@ def save_live_match_score(
         if m["status"] == "Bye":
             raise HTTPException(status_code=400, detail="Cannot score a Bye slot.")
         _upsert_match_scores(conn, match_id, payload)
+        lbl = _actor_label(actor)
         if m["status"] == "Scheduled":
             conn.execute(
-                "UPDATE tournament_matches SET status = 'Live' WHERE id = ?",
-                (match_id,),
+                """
+                UPDATE tournament_matches
+                SET status = 'Live', started_at = COALESCE(NULLIF(started_at, ''), ?),
+                    updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+                WHERE id = ?
+                """,
+                (_utc_now_iso(), actor["role"], actor["id"], lbl, match_id),
+            )
+            conn.execute(
+                "UPDATE tournaments SET status = 'Active', updated_at = datetime('now') WHERE id = ? AND status = 'Draft'",
+                (m["tournament_id"],),
             )
             _recompute_round_statuses(conn, m["tournament_id"])
         conn.commit()
-        return {"message": "Live match score saved"}
+        _broadcast_live_update("score_updated", {"tournament_id": m["tournament_id"], "match_id": match_id})
+        ms_row = conn.execute(
+            "SELECT * FROM tournament_match_scores WHERE match_id = ?", (match_id,)
+        ).fetchone()
+        clk = _compute_match_clock(dict(ms_row) if ms_row else {}, int(payload.duration_seconds or 120))
+        return {"message": "Live match score saved", "server_time": _utc_now_iso(), **clk}
+    finally:
+        conn.close()
+
+
+def _pause_other_live_matches(conn: sqlite3.Connection, tournament_id: int, keep_match_id: int, actor: Dict[str, Any]) -> None:
+    others = conn.execute(
+        """
+        SELECT m.id, ms.duration_seconds, ms.elapsed_seconds, ms.timer_state, ms.timer_started_at
+        FROM tournament_matches m
+        LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
+        WHERE m.tournament_id = ? AND m.id != ? AND m.status = 'Live'
+        """,
+        (tournament_id, keep_match_id),
+    ).fetchall()
+    now_iso = _utc_now_iso()
+    lbl = _actor_label(actor)
+    for o in others:
+        clk = _compute_match_clock(dict(o))
+        conn.execute(
+            """
+            UPDATE tournament_match_scores
+            SET elapsed_seconds = ?, timer_state = 'Paused', timer_started_at = '', updated_at = datetime('now')
+            WHERE match_id = ?
+            """,
+            (clk["effective_elapsed_seconds"], o["id"]),
+        )
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET status = 'Paused', paused_at = ?, updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (now_iso, actor["role"], actor["id"], lbl, o["id"]),
+        )
+
+
+@router.post("/api/tournaments/matches/{match_id}/start")
+def start_tournament_match(
+    match_id: int,
+    payload: Optional[TournamentStartMatchRequest] = Body(default=None),
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        if m["is_bye"] or m["status"] == "Bye":
+            raise HTTPException(status_code=400, detail="Cannot start a Bye slot.")
+        if m["status"] == "Completed":
+            raise HTTPException(status_code=400, detail="Match is already completed.")
+        if not m["red_student_id"] or not m["blue_student_id"]:
+            raise HTTPException(status_code=400, detail="Both Red and Blue competitors must be assigned before starting.")
+
+        t = conn.execute("SELECT * FROM tournaments WHERE id = ?", (m["tournament_id"],)).fetchone()
+        if not t or not bool(t["is_enabled"]):
+            raise HTTPException(status_code=400, detail="Tournament is disabled.")
+
+        req = payload or TournamentStartMatchRequest()
+        lbl = _actor_label(actor)
+        now_iso = _utc_now_iso()
+
+        _pause_other_live_matches(conn, m["tournament_id"], match_id, actor)
+
+        conn.execute(
+            """
+            UPDATE tournaments
+            SET status = 'Active', is_published = 1, updated_at = datetime('now'),
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ? AND status != 'Completed'
+            """,
+            (actor["role"], actor["id"], lbl, m["tournament_id"]),
+        )
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET status = 'Live', started_at = COALESCE(NULLIF(started_at, ''), ?), paused_at = '',
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (now_iso, actor["role"], actor["id"], lbl, match_id),
+        )
+
+        ms = conn.execute(
+            "SELECT * FROM tournament_match_scores WHERE match_id = ?", (match_id,)
+        ).fetchone()
+        duration = int(req.duration_seconds or (ms["duration_seconds"] if ms else None) or t["match_duration_seconds"] or 120)
+        next_timer_state = "Running" if req.start_timer else (ms["timer_state"] if ms and ms["timer_state"] == "Running" else "Idle")
+        next_started_at = now_iso if next_timer_state == "Running" else ""
+
+        if ms:
+            conn.execute(
+                """
+                UPDATE tournament_match_scores
+                SET duration_seconds = ?, timer_state = ?, timer_started_at = ?, updated_at = datetime('now')
+                WHERE match_id = ?
+                """,
+                (duration, next_timer_state, next_started_at, match_id),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO tournament_match_scores (match_id, duration_seconds, timer_state, timer_started_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (match_id, duration, next_timer_state, next_started_at),
+            )
+
+        _recompute_round_statuses(conn, m["tournament_id"])
+        conn.commit()
+        _broadcast_live_update("match_started", {"tournament_id": m["tournament_id"], "match_id": match_id})
+
+        ms_after = conn.execute(
+            "SELECT * FROM tournament_match_scores WHERE match_id = ?", (match_id,)
+        ).fetchone()
+        clk = _compute_match_clock(dict(ms_after) if ms_after else {}, duration)
+        return {
+            "message": "Match is live",
+            "match_id": match_id,
+            "status": "Live",
+            "server_time": _utc_now_iso(),
+            **clk,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/matches/{match_id}/pause")
+def pause_tournament_match(
+    match_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        if m["status"] == "Completed" or m["is_bye"]:
+            raise HTTPException(status_code=400, detail="Match cannot be paused.")
+
+        ms = conn.execute(
+            "SELECT * FROM tournament_match_scores WHERE match_id = ?", (match_id,)
+        ).fetchone()
+        clk = _compute_match_clock(dict(ms) if ms else {})
+        now_iso = _utc_now_iso()
+        lbl = _actor_label(actor)
+
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET status = 'Paused', paused_at = ?, updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (now_iso, actor["role"], actor["id"], lbl, match_id),
+        )
+        if ms:
+            conn.execute(
+                """
+                UPDATE tournament_match_scores
+                SET elapsed_seconds = ?, timer_state = 'Paused', timer_started_at = '', updated_at = datetime('now')
+                WHERE match_id = ?
+                """,
+                (clk["effective_elapsed_seconds"], match_id),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO tournament_match_scores (match_id, elapsed_seconds, timer_state, timer_started_at)
+                VALUES (?, 0, 'Paused', '')
+                """,
+                (match_id,),
+            )
+
+        _recompute_round_statuses(conn, m["tournament_id"])
+        conn.commit()
+        _broadcast_live_update("match_paused", {"tournament_id": m["tournament_id"], "match_id": match_id})
+        return {
+            "message": "Match paused",
+            "match_id": match_id,
+            "status": "Paused",
+            "server_time": _utc_now_iso(),
+            "duration_seconds": clk["duration_seconds"],
+            "elapsed_seconds": clk["effective_elapsed_seconds"],
+            "remaining_seconds": max(0, clk["duration_seconds"] - clk["effective_elapsed_seconds"]),
+            "timer_state": "Paused",
+            "timer_started_at": "",
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/tournaments/matches/{match_id}/resume")
+def resume_tournament_match(
+    match_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    return start_tournament_match(
+        match_id,
+        TournamentStartMatchRequest(start_timer=True),
+        actor=actor,
+    )
+
+
+@router.post("/api/tournaments/matches/{match_id}/finish")
+def finish_tournament_match_timer(
+    match_id: int,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    """Stop the match clock and mark timer Finished while keeping match visible until result confirmation."""
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        ms = conn.execute(
+            "SELECT * FROM tournament_match_scores WHERE match_id = ?", (match_id,)
+        ).fetchone()
+        clk = _compute_match_clock(dict(ms) if ms else {})
+        if ms:
+            conn.execute(
+                """
+                UPDATE tournament_match_scores
+                SET elapsed_seconds = ?, timer_state = 'Finished', timer_started_at = '', updated_at = datetime('now')
+                WHERE match_id = ?
+                """,
+                (clk["effective_elapsed_seconds"], match_id),
+            )
+        conn.commit()
+        _broadcast_live_update("match_timer_finished", {"tournament_id": m["tournament_id"], "match_id": match_id})
+        return {
+            "message": "Match timer finished — confirm winner to advance",
+            "match_id": match_id,
+            "server_time": _utc_now_iso(),
+            "duration_seconds": clk["duration_seconds"],
+            "elapsed_seconds": clk["effective_elapsed_seconds"],
+            "remaining_seconds": max(0, clk["duration_seconds"] - clk["effective_elapsed_seconds"]),
+            "timer_state": "Finished",
+            "timer_started_at": "",
+        }
     finally:
         conn.close()
 
@@ -1866,6 +2358,7 @@ def confirm_tournament_match(
                     detail="Next-round match is already completed; cannot overwrite bracket.",
                 )
 
+        payload.timer_state = "Finished"
         _upsert_match_scores(conn, match_id, payload)
 
         lbl = _actor_label(actor)
@@ -1952,7 +2445,35 @@ def confirm_tournament_match(
         _recompute_round_statuses(conn, m["tournament_id"])
         _sync_tournament_completion(conn, m["tournament_id"])
         recompute_leaderboard_and_history(conn)
+
+        next_ready_match = None
+        nxt_ready_row = conn.execute(
+            """
+            SELECT m.id, m.round_number, m.match_order, m.bracket_slot, tr.round_name,
+                   rs.name AS red_name, bs.name AS blue_name
+            FROM tournament_matches m
+            LEFT JOIN tournament_rounds tr ON m.round_id = tr.id
+            LEFT JOIN students rs ON m.red_student_id = rs.id
+            LEFT JOIN students bs ON m.blue_student_id = bs.id
+            WHERE m.tournament_id = ? AND m.is_bye = 0 AND m.status IN ('Scheduled', 'Paused')
+              AND m.red_student_id IS NOT NULL AND m.blue_student_id IS NOT NULL
+            ORDER BY m.round_number ASC, m.match_order ASC
+            LIMIT 1
+            """,
+            (m["tournament_id"],),
+        ).fetchone()
+        if nxt_ready_row:
+            next_ready_match = dict(nxt_ready_row)
+
         conn.commit()
+        _broadcast_live_update(
+            "match_confirmed",
+            {
+                "tournament_id": m["tournament_id"],
+                "match_id": match_id,
+                "champion_declared": champion_declared,
+            },
+        )
 
         winner_row = conn.execute(
             "SELECT name FROM students WHERE id = ?", (winner_sid,)
@@ -1974,6 +2495,7 @@ def confirm_tournament_match(
             "next_corner": target_corner if nxt_match else "",
             "next_round_name": next_round_name,
             "next_match_ready": next_match_ready,
+            "next_ready_match": next_ready_match,
             "champion_declared": champion_declared,
         }
     except Exception:
@@ -2094,6 +2616,7 @@ def correct_tournament_match(
         _sync_tournament_completion(conn, m["tournament_id"])
         recompute_leaderboard_and_history(conn)
         conn.commit()
+        _broadcast_live_update("match_corrected", {"tournament_id": m["tournament_id"], "match_id": match_id})
         return {"message": "Match result corrected and audit history recorded"}
     finally:
         conn.close()
@@ -2324,6 +2847,220 @@ def get_public_leaderboard() -> Dict[str, Any]:
             "weekly_champions": weekly_champions,
             "monthly_champions": monthly_champions,
             "history": history,
+        }
+    finally:
+        conn.close()
+
+
+# ---------------- PUBLIC CONFIG & LIVE TOURNAMENTS SCORECARD ----------------
+
+
+@router.get("/api/public/config")
+def get_public_client_config() -> Dict[str, Any]:
+    """Return safe public-only client configuration (never exposes secrets or database URIs)."""
+    supabase_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+    supabase_anon_key = (os.environ.get("SUPABASE_ANON_KEY") or "").strip()
+    return {
+        "supabase_url": supabase_url,
+        "supabase_anon_key": supabase_anon_key,
+        "realtime_enabled": bool(supabase_url and supabase_anon_key),
+        "realtime_channel": "karate_live_tournaments",
+    }
+
+
+@router.get("/api/public/live-tournaments")
+def get_public_live_tournaments() -> Dict[str, Any]:
+    """Return sanitized public live match scorecard, upcoming/active brackets, and completed tournaments."""
+    conn = get_connection()
+    try:
+        t_settings = _get_tournament_settings_map(conn)
+
+        raw_tournaments = _dict_rows(
+            conn.execute(
+                """
+                SELECT t.id, t.name, t.tournament_type, t.scheduled_date, t.status,
+                       t.match_duration_seconds, t.winning_gap, t.max_penalties, t.use_senshu,
+                       t.champion_student_id, t.notes, t.updated_at,
+                       COALESCE(s.name, '') AS champion_name,
+                       COALESCE(s.student_code, '') AS champion_code,
+                       COALESCE(s.belt_rank, '') AS champion_belt,
+                       COALESCE(s.photo_url, '') AS champion_photo
+                FROM tournaments t
+                LEFT JOIN students s ON t.champion_student_id = s.id
+                WHERE t.is_published = 1 AND t.is_enabled = 1
+                ORDER BY
+                    CASE WHEN t.status = 'Active' THEN 0 WHEN t.status = 'Draft' THEN 1 ELSE 2 END ASC,
+                    t.scheduled_date DESC, t.id DESC
+                """
+            ).fetchall()
+        )
+
+        t_ids = [t["id"] for t in raw_tournaments]
+        rounds_by_t: Dict[int, List[Dict[str, Any]]] = {}
+        matches_by_t: Dict[int, List[Dict[str, Any]]] = {}
+        live_matches: List[Dict[str, Any]] = []
+        completed_matches_flat: List[Dict[str, Any]] = []
+
+        if t_ids:
+            placeholders = ",".join("?" for _ in t_ids)
+            all_rounds = _dict_rows(
+                conn.execute(
+                    f"""
+                    SELECT id, tournament_id, category_id, round_number, round_name, status
+                    FROM tournament_rounds
+                    WHERE tournament_id IN ({placeholders})
+                    ORDER BY COALESCE(category_id, 0) ASC, round_number ASC
+                    """,
+                    t_ids,
+                ).fetchall()
+            )
+            for rnd in all_rounds:
+                rounds_by_t.setdefault(rnd["tournament_id"], []).append(rnd)
+
+            all_matches = _dict_rows(
+                conn.execute(
+                    f"""
+                    SELECT m.id, m.tournament_id, m.category_id, m.round_id, m.round_number,
+                           m.match_order, m.bracket_slot, m.next_match_id, m.next_corner,
+                           m.red_student_id, m.blue_student_id,
+                           m.winner_student_id, m.loser_student_id, m.winner_corner,
+                           m.win_reason, m.is_bye, m.status, m.started_at, m.paused_at, m.confirmed_at,
+                           COALESCE(tr.round_name, '') AS round_name,
+                           COALESCE(tc.name, 'Open Division') AS division_name,
+                           COALESCE(rs.name, '') AS red_name,
+                           COALESCE(rs.student_code, '') AS red_code,
+                           COALESCE(rs.belt_rank, '') AS red_belt,
+                           COALESCE(rs.photo_url, '') AS red_photo,
+                           COALESCE(bs.name, '') AS blue_name,
+                           COALESCE(bs.student_code, '') AS blue_code,
+                           COALESCE(bs.belt_rank, '') AS blue_belt,
+                           COALESCE(bs.photo_url, '') AS blue_photo,
+                           COALESCE(ws.name, '') AS winner_name,
+                           COALESCE(ws.student_code, '') AS winner_code,
+                           COALESCE(ws.photo_url, '') AS winner_photo,
+                           COALESCE(ms.red_score, 0) AS red_score,
+                           COALESCE(ms.blue_score, 0) AS blue_score,
+                           COALESCE(ms.red_yuko, 0) AS red_yuko,
+                           COALESCE(ms.red_wazaari, 0) AS red_wazaari,
+                           COALESCE(ms.red_ippon, 0) AS red_ippon,
+                           COALESCE(ms.blue_yuko, 0) AS blue_yuko,
+                           COALESCE(ms.blue_wazaari, 0) AS blue_wazaari,
+                           COALESCE(ms.blue_ippon, 0) AS blue_ippon,
+                           COALESCE(ms.red_penalties, 0) AS red_penalties,
+                           COALESCE(ms.blue_penalties, 0) AS blue_penalties,
+                           COALESCE(ms.senshu, 'None') AS senshu,
+                           COALESCE(ms.duration_seconds, t.match_duration_seconds) AS duration_seconds,
+                           COALESCE(ms.elapsed_seconds, 0) AS elapsed_seconds,
+                           COALESCE(ms.timer_state, 'Idle') AS timer_state,
+                           COALESCE(ms.timer_started_at, '') AS timer_started_at,
+                           t.name AS tournament_name,
+                           t.tournament_type,
+                           t.scheduled_date,
+                           t.status AS tournament_status,
+                           t.winning_gap,
+                           t.max_penalties,
+                           t.use_senshu
+                    FROM tournament_matches m
+                    JOIN tournaments t ON m.tournament_id = t.id
+                    LEFT JOIN tournament_rounds tr ON m.round_id = tr.id
+                    LEFT JOIN tournament_categories tc ON m.category_id = tc.id
+                    LEFT JOIN students rs ON m.red_student_id = rs.id
+                    LEFT JOIN students bs ON m.blue_student_id = bs.id
+                    LEFT JOIN students ws ON m.winner_student_id = ws.id
+                    LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
+                    WHERE m.tournament_id IN ({placeholders})
+                    ORDER BY COALESCE(m.category_id, 0) ASC, m.round_number ASC, m.match_order ASC
+                    """,
+                    t_ids,
+                ).fetchall()
+            )
+
+            for m_item in all_matches:
+                clk = _compute_match_clock(m_item)
+                m_item.update(clk)
+                m_item["is_bye"] = bool(m_item["is_bye"])
+                m_item["use_senshu"] = bool(m_item["use_senshu"])
+                matches_by_t.setdefault(m_item["tournament_id"], []).append(m_item)
+                if m_item["status"] in ("Live", "Paused") and not m_item["is_bye"]:
+                    live_matches.append(m_item)
+                elif m_item["status"] == "Completed" and not m_item["is_bye"]:
+                    completed_matches_flat.append(m_item)
+
+        # Sort live matches so actively running Live bouts appear first
+        live_matches.sort(
+            key=lambda m: (
+                0 if m["status"] == "Live" and m["timer_state"] == "Running" else 1 if m["status"] == "Live" else 2,
+                m.get("started_at") or "",
+                m["id"],
+            )
+        )
+
+        hist_rows = _dict_rows(
+            conn.execute(
+                """
+                SELECT tournament_id, runner_up_name, participant_count, matches_completed
+                FROM tournament_history
+                """
+            ).fetchall()
+        )
+        hist_map = {h["tournament_id"]: h for h in hist_rows}
+
+        enriched_tournaments: List[Dict[str, Any]] = []
+        for t in raw_tournaments:
+            tid = t["id"]
+            t_matches = matches_by_t.get(tid, [])
+            t_rounds = rounds_by_t.get(tid, [])
+            non_bye = [m for m in t_matches if not m["is_bye"]]
+            h_info = hist_map.get(tid, {})
+            enriched_tournaments.append(
+                {
+                    "id": tid,
+                    "name": t["name"],
+                    "tournament_type": t["tournament_type"],
+                    "scheduled_date": t["scheduled_date"],
+                    "status": t["status"],
+                    "match_duration_seconds": t["match_duration_seconds"],
+                    "winning_gap": t["winning_gap"],
+                    "max_penalties": t["max_penalties"],
+                    "use_senshu": bool(t["use_senshu"]),
+                    "champion_student_id": t["champion_student_id"],
+                    "champion_name": t["champion_name"],
+                    "champion_code": t["champion_code"],
+                    "champion_belt": t["champion_belt"],
+                    "champion_photo": t["champion_photo"],
+                    "runner_up_name": h_info.get("runner_up_name", ""),
+                    "total_matches": len(non_bye),
+                    "completed_matches": sum(1 for m in non_bye if m["status"] == "Completed"),
+                    "live_match": next((m for m in non_bye if m["status"] in ("Live", "Paused")), None),
+                    "upcoming_matches": [
+                        m for m in non_bye if m["status"] == "Scheduled"
+                    ],
+                    "completed_matches_list": [
+                        m for m in non_bye if m["status"] == "Completed"
+                    ],
+                    "rounds": t_rounds,
+                    "matches": t_matches,
+                }
+            )
+
+        completed_matches_flat.sort(
+            key=lambda m: (m.get("confirmed_at") or "", m["id"]),
+            reverse=True,
+        )
+
+        weekly_tournaments = [t for t in enriched_tournaments if t["tournament_type"] == "Weekly"]
+        monthly_tournaments = [t for t in enriched_tournaments if t["tournament_type"] == "Monthly"]
+        completed_tournaments = [t for t in enriched_tournaments if t["status"] == "Completed"]
+
+        return {
+            "server_time": _utc_now_iso(),
+            "settings": t_settings,
+            "live_matches": live_matches,
+            "primary_live_match": live_matches[0] if live_matches else None,
+            "latest_completed_match": completed_matches_flat[0] if completed_matches_flat else None,
+            "weekly_tournaments": weekly_tournaments,
+            "monthly_tournaments": monthly_tournaments,
+            "completed_tournaments": completed_tournaments,
         }
     finally:
         conn.close()

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Pause,
@@ -11,6 +11,8 @@ import {
   Minimize2,
   Plus,
   Minus,
+  Radio,
+  Square,
   X,
 } from "lucide-react";
 import { api } from "../../api";
@@ -24,10 +26,33 @@ function formatClock(totalSeconds) {
   return `${m}:${s}`;
 }
 
+function computeRemainingFromServer({
+  durationSec,
+  elapsedBase,
+  timerState,
+  timerStartedAt,
+  clockOffsetMs,
+}) {
+  const dur = Math.max(0, Number(durationSec || 0));
+  const base = Math.max(0, Number(elapsedBase || 0));
+  if (timerState === "Running" && timerStartedAt) {
+    const startedMs = Date.parse(timerStartedAt);
+    if (!Number.isNaN(startedMs)) {
+      const nowServerMs = Date.now() + Number(clockOffsetMs || 0);
+      const deltaSec = Math.max(0, (nowServerMs - startedMs) / 1000);
+      const effectiveElapsed = Math.min(dur, base + deltaSec);
+      return Math.max(0, Math.ceil(dur - effectiveElapsed));
+    }
+  }
+  return Math.max(0, Math.ceil(dur - base));
+}
+
 export default function TournamentMatchScoreboard({
   match,
   tournament,
+  serverTime,
   onClose,
+  onMatchUpdated,
   onConfirmed,
   notify,
 }) {
@@ -38,11 +63,24 @@ export default function TournamentMatchScoreboard({
   const maxPenalties = Number(tournament?.max_penalties ?? 4);
   const useSenshu = Boolean(tournament?.use_senshu ?? true);
 
-  const [durationSec, setDurationSec] = useState(defaultDuration);
-  const [timeLeft, setTimeLeft] = useState(
-    Math.max(0, defaultDuration - Number(match?.elapsed_seconds || 0))
+  const [matchStatus, setMatchStatus] = useState(match?.status || "Scheduled");
+  const [clockOffsetMs, setClockOffsetMs] = useState(() =>
+    serverTime ? Date.parse(serverTime) - Date.now() : 0
   );
-  const [running, setRunning] = useState(false);
+  const [durationSec, setDurationSec] = useState(defaultDuration);
+  const [elapsedBase, setElapsedBase] = useState(Number(match?.elapsed_seconds || 0));
+  const [timerState, setTimerState] = useState(match?.timer_state || "Idle");
+  const [timerStartedAt, setTimerStartedAt] = useState(match?.timer_started_at || "");
+  const [timeLeft, setTimeLeft] = useState(() =>
+    computeRemainingFromServer({
+      durationSec: defaultDuration,
+      elapsedBase: Number(match?.elapsed_seconds || 0),
+      timerState: match?.timer_state || "Idle",
+      timerStartedAt: match?.timer_started_at || "",
+      clockOffsetMs: serverTime ? Date.parse(serverTime) - Date.now() : 0,
+    })
+  );
+  const running = timerState === "Running";
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [redCounts, setRedCounts] = useState({
@@ -68,25 +106,124 @@ export default function TournamentMatchScoreboard({
   const [pendingAction, setPendingAction] = useState(null);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const syncQueueRef = useRef(Promise.resolve());
+  const autoFinishedRef = useRef(false);
+
+  // Reset entire board cleanly when switching to a newly loaded match
+  useEffect(() => {
+    if (!match) return;
+    const dur = Number(match.duration_seconds || tournament?.match_duration_seconds || 120);
+    const offset = serverTime ? Date.parse(serverTime) - Date.now() : 0;
+    const base = Number(match.elapsed_seconds || 0);
+    const tState = match.timer_state || "Idle";
+    const tStart = match.timer_started_at || "";
+
+    setMatchStatus(match.status || "Scheduled");
+    setClockOffsetMs(Number.isNaN(offset) ? 0 : offset);
+    setDurationSec(dur);
+    setElapsedBase(base);
+    setTimerState(tState);
+    setTimerStartedAt(tStart);
+    setTimeLeft(
+      computeRemainingFromServer({
+        durationSec: dur,
+        elapsedBase: base,
+        timerState: tState,
+        timerStartedAt: tStart,
+        clockOffsetMs: Number.isNaN(offset) ? 0 : offset,
+      })
+    );
+    setRedCounts({
+      yuko: Number(match.red_yuko || 0),
+      wazaari: Number(match.red_wazaari || 0),
+      ippon: Number(match.red_ippon || 0),
+    });
+    setBlueCounts({
+      yuko: Number(match.blue_yuko || 0),
+      wazaari: Number(match.blue_wazaari || 0),
+      ippon: Number(match.blue_ippon || 0),
+    });
+    setRedStack([]);
+    setBlueStack([]);
+    setRedPenalties(Number(match.red_penalties || 0));
+    setBluePenalties(Number(match.blue_penalties || 0));
+    setKikenCorner("None");
+    setSenshu(match.senshu || "None");
+    setHanteiWinner("None");
+    setNotes(match.score_notes || "");
+    setHistory([]);
+    autoFinishedRef.current = false;
+  }, [match?.id]);
 
   const redScore =
     redCounts.yuko * 1 + redCounts.wazaari * 2 + redCounts.ippon * 3;
   const blueScore =
     blueCounts.yuko * 1 + blueCounts.wazaari * 2 + blueCounts.ippon * 3;
 
+  const applyServerClock = useCallback((res) => {
+    if (!res) return;
+    if (res.server_time) {
+      const parsed = Date.parse(res.server_time);
+      if (!Number.isNaN(parsed)) setClockOffsetMs(parsed - Date.now());
+    }
+    if (res.status) setMatchStatus(res.status);
+    if (res.duration_seconds !== undefined) setDurationSec(Number(res.duration_seconds));
+    if (res.elapsed_seconds !== undefined) setElapsedBase(Number(res.elapsed_seconds));
+    if (res.timer_state !== undefined) setTimerState(res.timer_state);
+    if (res.timer_started_at !== undefined) setTimerStartedAt(res.timer_started_at || "");
+    if (res.remaining_seconds !== undefined) setTimeLeft(Number(res.remaining_seconds));
+  }, []);
+
+  const queueLiveSync = useCallback(
+    (payload) => {
+      if (!match?.id) return;
+      syncQueueRef.current = syncQueueRef.current
+        .then(async () => {
+          const res = await api.saveTournamentMatchScore(match.id, payload);
+          applyServerClock(res);
+          onMatchUpdated?.();
+        })
+        .catch(() => {});
+    },
+    [match?.id, applyServerClock, onMatchUpdated]
+  );
+
+  // Server-timestamp countdown tick on Admin panel
   useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          setRunning(false);
-          return 0;
-        }
-        return prev - 1;
+    if (timerState !== "Running") return;
+    const tick = () => {
+      const rem = computeRemainingFromServer({
+        durationSec,
+        elapsedBase,
+        timerState,
+        timerStartedAt,
+        clockOffsetMs,
       });
-    }, 1000);
+      setTimeLeft(rem);
+      if (rem <= 0 && !autoFinishedRef.current) {
+        autoFinishedRef.current = true;
+        api
+          .finishTournamentMatchTimer(match.id)
+          .then((res) => {
+            applyServerClock(res);
+            onMatchUpdated?.();
+          })
+          .catch(() => {});
+      }
+    };
+    tick();
+    const t = setInterval(tick, 250);
     return () => clearInterval(t);
-  }, [running]);
+  }, [
+    timerState,
+    durationSec,
+    elapsedBase,
+    timerStartedAt,
+    clockOffsetMs,
+    match?.id,
+    applyServerClock,
+    onMatchUpdated,
+  ]);
 
   const outcome = useMemo(() => {
     if (kikenCorner === "Red") {
@@ -162,7 +299,13 @@ export default function TournamentMatchScoreboard({
         bluePenalties >= maxPenalties ||
         (winningGap > 0 && Math.abs(redScore - blueScore) >= winningGap))
     ) {
-      setRunning(false);
+      api
+        .pauseTournamentMatch(match.id)
+        .then((res) => {
+          applyServerClock(res);
+          onMatchUpdated?.();
+        })
+        .catch(() => setTimerState("Paused"));
     }
   }, [
     running,
@@ -173,7 +316,37 @@ export default function TournamentMatchScoreboard({
     winningGap,
     redScore,
     blueScore,
+    match?.id,
+    applyServerClock,
+    onMatchUpdated,
   ]);
+
+  const makeScorePayload = useCallback(
+    (overrides = {}) => {
+      const rC = overrides.redCounts || redCounts;
+      const bC = overrides.blueCounts || blueCounts;
+      const dur = overrides.durationSec ?? durationSec;
+      const tLeft = overrides.timeLeft ?? timeLeft;
+      return {
+        red_score: rC.yuko * 1 + rC.wazaari * 2 + rC.ippon * 3,
+        blue_score: bC.yuko * 1 + bC.wazaari * 2 + bC.ippon * 3,
+        red_yuko: rC.yuko,
+        red_wazaari: rC.wazaari,
+        red_ippon: rC.ippon,
+        blue_yuko: bC.yuko,
+        blue_wazaari: bC.wazaari,
+        blue_ippon: bC.ippon,
+        red_penalties: overrides.redPenalties ?? redPenalties,
+        blue_penalties: overrides.bluePenalties ?? bluePenalties,
+        senshu: overrides.senshu ?? senshu,
+        duration_seconds: dur,
+        elapsed_seconds: Math.max(0, dur - tLeft),
+        ...(overrides.timer_state ? { timer_state: overrides.timer_state } : {}),
+        notes: overrides.notes ?? notes,
+      };
+    },
+    [redCounts, blueCounts, durationSec, timeLeft, redPenalties, bluePenalties, senshu, notes]
+  );
 
   const pushHistory = () => {
     setHistory((prev) => [
@@ -206,19 +379,42 @@ export default function TournamentMatchScoreboard({
     setSenshu(last.senshu);
     setKikenCorner(last.kikenCorner);
     setHistory((prev) => prev.slice(0, -1));
+    queueLiveSync(
+      makeScorePayload({
+        redCounts: last.redCounts,
+        blueCounts: last.blueCounts,
+        redPenalties: last.redPenalties,
+        bluePenalties: last.bluePenalties,
+        senshu: last.senshu,
+      })
+    );
   };
 
   const addPoint = (corner, type) => {
     pushHistory();
     const isRed = corner === "Red";
-    const setter = isRed ? setRedCounts : setBlueCounts;
-    const stackSetter = isRed ? setRedStack : setBlueStack;
-    setter((prev) => ({ ...prev, [type]: prev[type] + 1 }));
-    stackSetter((prev) => [...prev, type]);
+    const nextRed = isRed ? { ...redCounts, [type]: redCounts[type] + 1 } : redCounts;
+    const nextBlue = !isRed ? { ...blueCounts, [type]: blueCounts[type] + 1 } : blueCounts;
+    let nextSenshu = senshu;
     if (useSenshu && senshu === "None") {
       const oppScore = isRed ? blueScore : redScore;
-      if (oppScore === 0) setSenshu(corner);
+      if (oppScore === 0) nextSenshu = corner;
     }
+    if (isRed) {
+      setRedCounts(nextRed);
+      setRedStack((prev) => [...prev, type]);
+    } else {
+      setBlueCounts(nextBlue);
+      setBlueStack((prev) => [...prev, type]);
+    }
+    if (nextSenshu !== senshu) setSenshu(nextSenshu);
+    queueLiveSync(
+      makeScorePayload({
+        redCounts: nextRed,
+        blueCounts: nextBlue,
+        senshu: nextSenshu,
+      })
+    );
   };
 
   const requestSubtract = (corner) => {
@@ -236,19 +432,26 @@ export default function TournamentMatchScoreboard({
         const isRed = corner === "Red";
         const stack = isRed ? redStack : blueStack;
         const counts = isRed ? redCounts : blueCounts;
-        const setter = isRed ? setRedCounts : setBlueCounts;
-        const stackSetter = isRed ? setRedStack : setBlueStack;
+        let nextCounts = { ...counts };
         if (stack.length > 0) {
           const last = stack[stack.length - 1];
-          setter((p) => ({ ...p, [last]: Math.max(0, p[last] - 1) }));
-          stackSetter((p) => p.slice(0, -1));
+          nextCounts[last] = Math.max(0, nextCounts[last] - 1);
+          if (isRed) setRedStack((p) => p.slice(0, -1));
+          else setBlueStack((p) => p.slice(0, -1));
         } else if (counts.yuko > 0) {
-          setter((p) => ({ ...p, yuko: p.yuko - 1 }));
+          nextCounts.yuko -= 1;
         } else if (counts.wazaari > 0) {
-          setter((p) => ({ ...p, wazaari: p.wazaari - 1, yuko: p.yuko + 1 }));
+          nextCounts.wazaari -= 1;
+          nextCounts.yuko += 1;
         } else if (counts.ippon > 0) {
-          setter((p) => ({ ...p, ippon: p.ippon - 1, wazaari: p.wazaari + 1 }));
+          nextCounts.ippon -= 1;
+          nextCounts.wazaari += 1;
         }
+        if (isRed) setRedCounts(nextCounts);
+        else setBlueCounts(nextCounts);
+        queueLiveSync(
+          makeScorePayload(isRed ? { redCounts: nextCounts } : { blueCounts: nextCounts })
+        );
       },
     });
   };
@@ -257,32 +460,68 @@ export default function TournamentMatchScoreboard({
     pushHistory();
     const cur = corner === "Red" ? redPenalties : bluePenalties;
     const nextVal = cur === level ? level - 1 : level;
-    if (corner === "Red") setRedPenalties(nextVal);
-    else setBluePenalties(nextVal);
+    if (corner === "Red") {
+      setRedPenalties(nextVal);
+      queueLiveSync(makeScorePayload({ redPenalties: nextVal }));
+    } else {
+      setBluePenalties(nextVal);
+      queueLiveSync(makeScorePayload({ bluePenalties: nextVal }));
+    }
   };
 
-  const buildPayload = () => ({
-    red_score: redScore,
-    blue_score: blueScore,
-    red_yuko: redCounts.yuko,
-    red_wazaari: redCounts.wazaari,
-    red_ippon: redCounts.ippon,
-    blue_yuko: blueCounts.yuko,
-    blue_wazaari: blueCounts.wazaari,
-    blue_ippon: blueCounts.ippon,
-    red_penalties: redPenalties,
-    blue_penalties: bluePenalties,
-    senshu,
-    duration_seconds: durationSec,
-    elapsed_seconds: Math.max(0, durationSec - timeLeft),
-    notes,
-  });
+  const buildPayload = () => makeScorePayload();
+
+  const handleToggleTimer = async () => {
+    try {
+      if (running) {
+        const res = await api.pauseTournamentMatch(match.id);
+        applyServerClock(res);
+      } else {
+        autoFinishedRef.current = false;
+        if (durationSec > 0 && timeLeft === 0) {
+          await api.saveTournamentMatchScore(
+            match.id,
+            makeScorePayload({ timeLeft: durationSec, timer_state: "Idle" })
+          );
+        }
+        const res = await api.resumeTournamentMatch(match.id);
+        applyServerClock(res);
+      }
+      onMatchUpdated?.();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleGoLiveMatch = async () => {
+    try {
+      const res = await api.startTournamentMatch(match.id, { start_timer: false });
+      applyServerClock(res);
+      notify("Match is now LIVE at the top of the public homepage!");
+      onMatchUpdated?.();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleFinishClock = async () => {
+    try {
+      const res = await api.finishTournamentMatchTimer(match.id);
+      applyServerClock(res);
+      notify("Bout clock stopped — review winner and confirm to advance.");
+      onMatchUpdated?.();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
 
   const handleSaveProgress = async () => {
     setSaving(true);
     try {
-      await api.saveTournamentMatchScore(match.id, buildPayload());
-      notify("Live scoreboard saved");
+      const res = await api.saveTournamentMatchScore(match.id, buildPayload());
+      applyServerClock(res);
+      notify("Live scoreboard saved & broadcast");
+      onMatchUpdated?.();
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -361,7 +600,9 @@ export default function TournamentMatchScoreboard({
           onClick={() => {
             if (!useSenshu) return;
             pushHistory();
-            setSenshu((s) => (s === corner ? "None" : corner));
+            const nextS = senshu === corner ? "None" : corner;
+            setSenshu(nextS);
+            queueLiveSync(makeScorePayload({ senshu: nextS }));
           }}
           className={`h-12 sm:h-14 flex items-center justify-center font-extrabold text-lg sm:text-xl border border-yellow-400/70 cursor-pointer ${
             isSenshu
@@ -390,13 +631,35 @@ export default function TournamentMatchScoreboard({
       >
         {/* Top Bar */}
         <div className="px-4 py-2.5 bg-zinc-950 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-widest text-red-400">
-              {tournament?.name} • {tournament?.tournament_type} Tournament
-            </p>
-            <p className="text-[11px] text-zinc-400">
-              Slot {match.bracket_slot} • Round {match.round_number}
-            </p>
+          <div className="flex items-center gap-3">
+            <div>
+              <p className="text-xs font-extrabold uppercase tracking-widest text-red-400">
+                {tournament?.name} • {tournament?.tournament_type} Tournament
+              </p>
+              <p className="text-[11px] text-zinc-400">
+                Slot {match.bracket_slot} • Round {match.round_number}
+              </p>
+            </div>
+            {matchStatus === "Live" ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-600/20 border border-red-500/50 text-red-400 text-[10px] font-black uppercase tracking-wider">
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                Live on Homepage
+              </span>
+            ) : matchStatus === "Paused" ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-black uppercase tracking-wider">
+                <Pause className="w-3 h-3" />
+                Paused on Homepage
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGoLiveMatch}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600 hover:bg-red-500 text-white text-[11px] font-black uppercase tracking-wider cursor-pointer"
+              >
+                <Radio className="w-3 h-3" />
+                Start Match (Go Live)
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -486,7 +749,9 @@ export default function TournamentMatchScoreboard({
                   onClick={() => {
                     if (!useSenshu) return;
                     pushHistory();
-                    setSenshu((s) => (s === "Red" ? "None" : "Red"));
+                    const nextS = senshu === "Red" ? "None" : "Red";
+                    setSenshu(nextS);
+                    queueLiveSync(makeScorePayload({ senshu: nextS }));
                   }}
                   className={`absolute top-3 left-3 w-11 h-11 rounded-full flex items-center justify-center font-bold text-lg cursor-pointer ${
                     senshu === "Red"
@@ -528,7 +793,9 @@ export default function TournamentMatchScoreboard({
                   onClick={() => {
                     if (!useSenshu) return;
                     pushHistory();
-                    setSenshu((s) => (s === "Blue" ? "None" : "Blue"));
+                    const nextS = senshu === "Blue" ? "None" : "Blue";
+                    setSenshu(nextS);
+                    queueLiveSync(makeScorePayload({ senshu: nextS }));
                   }}
                   className={`absolute top-3 right-3 w-11 h-11 rounded-full flex items-center justify-center font-bold text-lg cursor-pointer ${
                     senshu === "Blue"
@@ -578,7 +845,16 @@ export default function TournamentMatchScoreboard({
             <div className="w-12 flex flex-col gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setTimeLeft((t) => Math.max(0, t - 10))}
+                onClick={() => {
+                  const nextT = Math.max(0, timeLeft - 10);
+                  setTimeLeft(nextT);
+                  setElapsedBase(Math.max(0, durationSec - nextT));
+                  if (timerState === "Running") {
+                    api.saveTournamentMatchScore(match.id, makeScorePayload({ timeLeft: nextT, timer_state: "Running" })).then((r) => { applyServerClock(r); onMatchUpdated?.(); }).catch(() => {});
+                  } else {
+                    queueLiveSync(makeScorePayload({ timeLeft: nextT }));
+                  }
+                }}
                 className="flex-1 bg-[#ff1e1e] hover:bg-red-500 text-white flex items-center justify-center cursor-pointer"
                 title="-10 seconds"
               >
@@ -599,20 +875,17 @@ export default function TournamentMatchScoreboard({
             <div className="flex-1 flex flex-col">
               <button
                 type="button"
-                onClick={() => {
-                  if (durationSec > 0 && timeLeft === 0) setTimeLeft(durationSec);
-                  setRunning((r) => !r);
-                }}
+                onClick={handleToggleTimer}
                 className={`flex-1 py-2 px-3 flex flex-col items-center justify-center cursor-pointer ${
-                  timeLeft === 0 ? "bg-red-900/80" : "bg-[#607d8b] hover:bg-[#6a8897]"
+                  timeLeft === 0 ? "bg-red-900/80" : running ? "bg-emerald-700 hover:bg-emerald-600" : "bg-[#607d8b] hover:bg-[#6a8897]"
                 }`}
               >
                 <span className="font-scoreboard text-5xl font-bold text-white tabular-nums leading-none">
                   {formatClock(timeLeft)}
                 </span>
-                <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold uppercase text-white/80">
+                <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold uppercase text-white/90">
                   {running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  {running ? "Running" : "Paused"}
+                  {running ? "Pause Timer" : timerState === "Paused" ? "Resume Timer" : "Start Timer"}
                 </span>
               </button>
               <div className="bg-[#ff1e1e] py-1 px-2 text-center text-xs font-bold text-white">
@@ -630,22 +903,36 @@ export default function TournamentMatchScoreboard({
                 <button
                   type="button"
                   onClick={() => {
-                    setRunning(false);
+                    setTimerState("Idle");
+                    setTimerStartedAt("");
+                    setElapsedBase(0);
                     setTimeLeft(durationSec);
+                    queueLiveSync(makeScorePayload({ timeLeft: durationSec, timer_state: "Idle" }));
                   }}
                   title="Reset Timer"
                   className="p-1.5 rounded hover:bg-zinc-800 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
+                <button
+                  type="button"
+                  onClick={handleFinishClock}
+                  title="Finish Match Clock"
+                  className="p-1.5 rounded hover:bg-zinc-800 text-amber-400 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                </button>
                 {[45, 60, 120, 150].map((s) => (
                   <button
                     key={s}
                     type="button"
                     onClick={() => {
-                      setRunning(false);
+                      setTimerState("Idle");
+                      setTimerStartedAt("");
+                      setElapsedBase(0);
                       setDurationSec(s);
                       setTimeLeft(s);
+                      queueLiveSync(makeScorePayload({ durationSec: s, timeLeft: s, timer_state: "Idle" }));
                     }}
                     className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
                       durationSec === s ? "bg-red-600 text-white" : "bg-zinc-800 text-zinc-300"
@@ -660,7 +947,18 @@ export default function TournamentMatchScoreboard({
             <div className="w-12 flex flex-col gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setTimeLeft((t) => Math.min(1800, t + 10))}
+                onClick={() => {
+                  const nextT = Math.min(1800, timeLeft + 10);
+                  const nextDur = Math.max(durationSec, nextT);
+                  setDurationSec(nextDur);
+                  setTimeLeft(nextT);
+                  setElapsedBase(Math.max(0, nextDur - nextT));
+                  if (timerState === "Running") {
+                    api.saveTournamentMatchScore(match.id, makeScorePayload({ durationSec: nextDur, timeLeft: nextT, timer_state: "Running" })).then((r) => { applyServerClock(r); onMatchUpdated?.(); }).catch(() => {});
+                  } else {
+                    queueLiveSync(makeScorePayload({ durationSec: nextDur, timeLeft: nextT }));
+                  }
+                }}
                 className="flex-1 bg-[#ff1e1e] hover:bg-red-500 text-white flex items-center justify-center cursor-pointer"
                 title="+10 seconds"
               >

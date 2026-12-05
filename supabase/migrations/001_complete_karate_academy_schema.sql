@@ -345,7 +345,9 @@ CREATE TABLE IF NOT EXISTS public.tournament_matches (
     winner_corner TEXT NOT NULL DEFAULT 'None' CHECK (winner_corner IN ('None', 'Red', 'Blue')),
     win_reason TEXT NOT NULL DEFAULT '',
     is_bye INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Completed', 'Bye')),
+    status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Bye')),
+    started_at TEXT NOT NULL DEFAULT '',
+    paused_at TEXT NOT NULL DEFAULT '',
     confirmed_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
     created_by_role TEXT NOT NULL DEFAULT '',
@@ -372,6 +374,8 @@ CREATE TABLE IF NOT EXISTS public.tournament_match_scores (
     senshu TEXT NOT NULL DEFAULT 'None' CHECK (senshu IN ('None', 'Red', 'Blue')),
     duration_seconds INTEGER NOT NULL DEFAULT 120,
     elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+    timer_state TEXT NOT NULL DEFAULT 'Idle' CHECK (timer_state IN ('Idle', 'Running', 'Paused', 'Finished')),
+    timer_started_at TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
 );
