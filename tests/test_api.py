@@ -14,6 +14,12 @@ from backend import db_admin  # noqa: E402
 from backend import main as api  # noqa: E402
 from backend import tournaments as tour_api  # noqa: E402
 from backend.database import get_connection  # noqa: E402
+
+# Keep unit tests strictly isolated from any .env Supabase Storage credentials
+os.environ.pop("SUPABASE_URL", None)
+os.environ.pop("SUPABASE_SERVICE_ROLE_KEY", None)
+os.environ.pop("DATABASE_URL", None)
+os.environ.pop("SUPABASE_DB_URL", None)
 from backend.models import (  # noqa: E402
     AcademySettingsUpdate,
     AdminAccountCreate,

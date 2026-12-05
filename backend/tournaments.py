@@ -603,17 +603,22 @@ def upload_student_photo(
         }
         try:
             with httpx.Client(timeout=15.0) as client:
-                # Ensure public storage bucket exists (idempotent)
-                b_resp = client.post(
-                    f"{supabase_url}/storage/v1/bucket",
-                    headers={**headers, "Content-Type": "application/json"},
-                    json={"id": bucket, "name": bucket, "public": True},
+                # Ensure public storage bucket exists (idempotent; Supabase returns HTTP 400/409 when already created)
+                b_check = client.get(
+                    f"{supabase_url}/storage/v1/bucket/{bucket}",
+                    headers=headers,
                 )
-                if b_resp.status_code not in (200, 201, 409):
-                    raise HTTPException(
-                        status_code=502,
-                        detail=f"Supabase Storage bucket error ({b_resp.status_code}): {b_resp.text}",
+                if b_check.status_code != 200:
+                    b_resp = client.post(
+                        f"{supabase_url}/storage/v1/bucket",
+                        headers={**headers, "Content-Type": "application/json"},
+                        json={"id": bucket, "name": bucket, "public": True},
                     )
+                    if b_resp.status_code not in (200, 201, 409) and "already exists" not in b_resp.text.lower():
+                        raise HTTPException(
+                            status_code=502,
+                            detail=f"Supabase Storage bucket error ({b_resp.status_code}): {b_resp.text}",
+                        )
                 up_resp = client.post(
                     f"{supabase_url}/storage/v1/object/{bucket}/{fname}",
                     headers={**headers, "Content-Type": mime_type, "x-upsert": "true"},

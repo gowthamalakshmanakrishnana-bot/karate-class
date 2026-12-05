@@ -255,8 +255,12 @@ def _open_pg_connection() -> PgCompatConnection:
     database = (parsed.path or "/postgres").lstrip("/") or "postgres"
 
     ssl_ctx = None
-    if sslmode in ("require", "verify-ca", "verify-full") or "supabase" in host.lower():
+    if sslmode in ("verify-ca", "verify-full"):
         ssl_ctx = ssl.create_default_context()
+    elif sslmode == "require" or "supabase" in host.lower():
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
 
     raw = pg_dbapi.connect(
         user=user,
