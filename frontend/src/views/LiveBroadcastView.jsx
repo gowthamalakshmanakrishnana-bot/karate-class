@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Camera,
   CameraOff,
+  ExternalLink,
   Eye,
   Lock,
   Mic,
@@ -79,10 +80,16 @@ export default function LiveBroadcastView({ currentUser, notify }) {
   const previewVideoRef = useRef(null);
   const localStreamRef = useRef(null);
   const wsRef = useRef(null);
+  const wsReconnectTimerRef = useRef(null);
+  const publishingRef = useRef(null);
   const peersRef = useRef({});
   const candidateQueueRef = useRef({});
   const livekitRoomRef = useRef(null);
   const livekitTracksRef = useRef([]);
+
+  useEffect(() => {
+    publishingRef.current = publishingBroadcast;
+  }, [publishingBroadcast]);
 
   const refreshBroadcasts = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -149,6 +156,10 @@ export default function LiveBroadcastView({ currentUser, notify }) {
   }, [eligibleMatches, selectedMatchId]);
 
   const cleanupStreamingConnections = useCallback(async () => {
+    if (wsReconnectTimerRef.current) {
+      clearTimeout(wsReconnectTimerRef.current);
+      wsReconnectTimerRef.current = null;
+    }
     Object.values(peersRef.current).forEach((pc) => {
       try {
         pc.close();
@@ -161,6 +172,7 @@ export default function LiveBroadcastView({ currentUser, notify }) {
 
     if (wsRef.current) {
       try {
+        wsRef.current.onclose = null;
         wsRef.current.close();
       } catch {
         // ignore
@@ -203,9 +215,23 @@ export default function LiveBroadcastView({ currentUser, notify }) {
     setCameraOpen(false);
   }, []);
 
-  // Mandatory hardware release when leaving the broadcast page
+  // Release camera tracks & cleanly end active broadcast when leaving broadcast studio
   useEffect(() => {
+    const sendKeepaliveStop = () => {
+      const active = publishingRef.current;
+      const token = getAuthToken();
+      if (active?.id && token) {
+        fetch(`/api/broadcasts/${active.id}/stop`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          keepalive: true,
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener("pagehide", sendKeepaliveStop);
     return () => {
+      window.removeEventListener("pagehide", sendKeepaliveStop);
+      sendKeepaliveStop();
       cleanupStreamingConnections();
       stopCameraTracks();
     };
@@ -369,6 +395,20 @@ export default function LiveBroadcastView({ currentUser, notify }) {
 
   const connectWebRtcPublisher = useCallback(
     async ({ streamRoomId, iceServers }) => {
+      if (wsReconnectTimerRef.current) {
+        clearTimeout(wsReconnectTimerRef.current);
+        wsReconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.onclose = null;
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+
       const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const jwtToken = getAuthToken();
       const wsUrl = `${wsProto}//${window.location.host}/api/ws/broadcast/${encodeURIComponent(
@@ -424,7 +464,7 @@ export default function LiveBroadcastView({ currentUser, notify }) {
           const msg = JSON.parse(event.data);
           if (msg.type === "viewer_count") {
             setViewerCount(Number(msg.viewer_count || 0));
-          } else if (msg.type === "viewer_joined" && msg.viewer_id) {
+          } else if ((msg.type === "viewer_joined" || msg.type === "request_offer") && msg.viewer_id) {
             await createOfferForViewer(msg.viewer_id);
           } else if (msg.type === "viewer_left" && msg.viewer_id) {
             if (peersRef.current[msg.viewer_id]) {
@@ -457,6 +497,16 @@ export default function LiveBroadcastView({ currentUser, notify }) {
           }
         } catch {
           // ignore malformed signaling packet
+        }
+      };
+
+      ws.onclose = () => {
+        if (publishingRef.current?.stream_room_id === streamRoomId && localStreamRef.current) {
+          wsReconnectTimerRef.current = setTimeout(() => {
+            if (publishingRef.current?.stream_room_id === streamRoomId && localStreamRef.current) {
+              connectWebRtcPublisher({ streamRoomId, iceServers });
+            }
+          }, 2000);
         }
       };
     },
@@ -500,6 +550,7 @@ export default function LiveBroadcastView({ currentUser, notify }) {
       });
 
       const b = res.broadcast;
+      publishingRef.current = b;
       setPublishingBroadcast(b);
       setViewerCount(Number(b.viewer_count || 0));
 
@@ -557,6 +608,7 @@ export default function LiveBroadcastView({ currentUser, notify }) {
     try {
       await api.stopLiveBroadcast(broadcastId);
       if (publishingBroadcast?.id === broadcastId) {
+        publishingRef.current = null;
         await cleanupStreamingConnections();
         stopCameraTracks();
         setPublishingBroadcast(null);
@@ -606,6 +658,16 @@ export default function LiveBroadcastView({ currentUser, notify }) {
             <Video className="w-3.5 h-3.5" />
             Engine: {data.livekit_configured ? "LiveKit SFU" : "WebRTC Multi-Viewer"}
           </span>
+          <a
+            href="/?view=public"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-red-600 text-white text-xs font-bold transition-colors"
+            title="Open Public Homepage in a new browser tab without interrupting your camera"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Watch Public Homepage
+          </a>
           <button
             type="button"
             onClick={() => refreshBroadcasts()}
@@ -896,6 +958,12 @@ export default function LiveBroadcastView({ currentUser, notify }) {
                     </>
                   )}
                 </div>
+
+                {publishingBroadcast && (
+                  <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 font-medium">
+                    Keep this Live Broadcast tab open while streaming. Use <b>Watch Public Homepage</b> above to open the public stream in a separate tab.
+                  </p>
+                )}
               </>
             )}
           </div>

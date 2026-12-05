@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -168,6 +169,16 @@ def _update_db_viewer_count(broadcast_id: int, count: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _update_db_viewer_count_async(broadcast_id: int, count: int) -> None:
+    def _run() -> None:
+        try:
+            _update_db_viewer_count(broadcast_id, count)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def _enforce_broadcast_control(broadcast_row: Any, actor: Dict[str, Any]) -> None:
@@ -743,6 +754,12 @@ async def broadcast_signaling_ws(
         # Notify already waiting viewers that publisher connected & ask publisher to offer each
         current_viewers = list(ROOM_HUB.viewers.get(room_id, {}).keys())
         for vid in current_viewers:
+            vws = ROOM_HUB.viewers.get(room_id, {}).get(vid)
+            if vws:
+                try:
+                    await vws.send_text(json.dumps({"type": "publisher_online", "publisher_online": True}))
+                except Exception:
+                    pass
             try:
                 await websocket.send_text(json.dumps({"type": "viewer_joined", "viewer_id": vid}))
             except Exception:
@@ -771,6 +788,11 @@ async def broadcast_signaling_ws(
         finally:
             if ROOM_HUB.publishers.get(room_id) is websocket:
                 ROOM_HUB.publishers.pop(room_id, None)
+                for vws in ROOM_HUB.viewers.get(room_id, {}).values():
+                    try:
+                        await vws.send_text(json.dumps({"type": "publisher_online", "publisher_online": False}))
+                    except Exception:
+                        pass
         return
 
     # Public viewer WebSocket (read-only signaling)
@@ -778,7 +800,7 @@ async def broadcast_signaling_ws(
     await websocket.accept()
     ROOM_HUB.viewers.setdefault(room_id, {})[vid] = websocket
     v_count = ROOM_HUB.room_viewer_count(room_id)
-    _update_db_viewer_count(broadcast_id, v_count)
+    _update_db_viewer_count_async(broadcast_id, v_count)
     _broadcast_live_update("viewer_count", {"broadcast_id": broadcast_id, "viewer_count": v_count})
 
     pub_ws = ROOM_HUB.publishers.get(room_id)
@@ -805,7 +827,7 @@ async def broadcast_signaling_ws(
             raw = await websocket.receive_text()
             msg = json.loads(raw)
             m_type = msg.get("type")
-            if m_type in ("answer", "ice-candidate"):
+            if m_type in ("answer", "ice-candidate", "request_offer"):
                 msg["viewer_id"] = vid
                 p_ws = ROOM_HUB.publishers.get(room_id)
                 if p_ws:
@@ -819,7 +841,7 @@ async def broadcast_signaling_ws(
         if vmap and vmap.get(vid) is websocket:
             vmap.pop(vid, None)
         v_count = ROOM_HUB.room_viewer_count(room_id)
-        _update_db_viewer_count(broadcast_id, v_count)
+        _update_db_viewer_count_async(broadcast_id, v_count)
         _broadcast_live_update("viewer_count", {"broadcast_id": broadcast_id, "viewer_count": v_count})
         p_ws = ROOM_HUB.publishers.get(room_id)
         if p_ws:

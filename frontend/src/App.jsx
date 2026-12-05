@@ -65,6 +65,11 @@ const BASE_NAV_ITEMS = [
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [masterConfigured, setMasterConfigured] = useState(true);
+  const [publicPreviewMode] = useState(() => {
+    const p = window.location.pathname.toLowerCase();
+    const qs = new URLSearchParams(window.location.search);
+    return qs.get("view") === "public" || p === "/live";
+  });
   const [publicPage, setPublicPage] = useState(() => {
     const p = window.location.pathname.toLowerCase();
     if (p.includes("master-login")) return "master_login";
@@ -261,11 +266,19 @@ export default function App() {
     );
   }
 
-  if (!currentUser) {
-    if (publicPage === "home") {
+  if (publicPreviewMode || !currentUser) {
+    if (publicPreviewMode || publicPage === "home") {
       return (
         <>
-          <HomePage onNavigateLogin={handleSwitchLoginMode} />
+          <HomePage
+            onNavigateLogin={(mode) => {
+              if (publicPreviewMode) {
+                window.location.href = mode === "admin" ? "/admin-login" : "/master-login";
+                return;
+              }
+              handleSwitchLoginMode(mode);
+            }}
+          />
           <ToastContainer toasts={toasts} onDismiss={dismissToast} />
         </>
       );

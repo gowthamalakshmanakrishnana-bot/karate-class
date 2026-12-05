@@ -28,12 +28,18 @@ export default function LiveBroadcastVideoPlayer({
   const [muted, setMuted] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [streamReady, setStreamReady] = useState(false);
+  const [publisherOnline, setPublisherOnline] = useState(false);
   const [connState, setConnState] = useState("connecting"); // connecting | live | reconnecting | ended
   const [liveViewers, setLiveViewers] = useState(Number(broadcast?.viewer_count || 0));
 
   useEffect(() => {
     setLiveViewers(Number(broadcast?.viewer_count || 0));
   }, [broadcast?.viewer_count]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted;
+    if (audioRef.current) audioRef.current.muted = muted;
+  }, [muted]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -51,12 +57,22 @@ export default function LiveBroadcastVideoPlayer({
     let pc = null;
     let lkRoom = null;
     let heartbeat = null;
+    let reconnectTimer = null;
+    let offerRetryTimer = null;
     let currentViewerId = "";
-    const pendingCandidates = [];
-    const remoteMediaStream = new MediaStream();
+    let gotVideoFrame = false;
+    let pendingCandidates = [];
+    let remoteMediaStream = new MediaStream();
 
-    const cleanup = () => {
-      if (heartbeat) clearInterval(heartbeat);
+    const cleanupConnection = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      if (offerRetryTimer) {
+        clearInterval(offerRetryTimer);
+        offerRetryTimer = null;
+      }
       if (pc) {
         try {
           pc.close();
@@ -67,6 +83,7 @@ export default function LiveBroadcastVideoPlayer({
       }
       if (ws) {
         try {
+          ws.onclose = null;
           ws.close();
         } catch {
           // ignore
@@ -84,12 +101,21 @@ export default function LiveBroadcastVideoPlayer({
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
-      if (currentViewerId) {
-        api.leaveBroadcastViewer(broadcastId, currentViewerId).catch(() => {});
-      }
+      gotVideoFrame = false;
+      pendingCandidates = [];
+      remoteMediaStream = new MediaStream();
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!cancelled) startViewer();
+      }, 2500);
     };
 
     const startViewer = async () => {
+      cleanupConnection();
       setConnState("connecting");
       setStreamReady(false);
       try {
@@ -102,15 +128,21 @@ export default function LiveBroadcastVideoPlayer({
           lkRoom.on(RoomEvent.TrackSubscribed, (track) => {
             if (cancelled) return;
             if (track.kind === Track.Kind.Video && videoRef.current) {
+              videoRef.current.muted = true;
               track.attach(videoRef.current);
+              videoRef.current.play().catch(() => {});
               setStreamReady(true);
+              setPublisherOnline(true);
               setConnState("live");
             } else if (track.kind === Track.Kind.Audio && audioRef.current) {
               track.attach(audioRef.current);
             }
           });
           lkRoom.on(RoomEvent.Disconnected, () => {
-            if (!cancelled) setConnState("ended");
+            if (!cancelled) {
+              setConnState("reconnecting");
+              scheduleReconnect();
+            }
           });
 
           await lkRoom.connect(cfg.livekit_url, cfg.viewer_token);
@@ -144,49 +176,96 @@ export default function LiveBroadcastVideoPlayer({
         )}?role=viewer&viewer_id=${encodeURIComponent(currentViewerId)}`;
 
         ws = new WebSocket(wsUrl);
-        pc = new RTCPeerConnection({
-          iceServers: cfg.ice_servers || [{ urls: "stun:stun.l.google.com:19302" }],
-        });
-
-        pc.ontrack = (ev) => {
-          if (cancelled) return;
-          if (ev.streams && ev.streams[0]) {
-            if (videoRef.current && videoRef.current.srcObject !== ev.streams[0]) {
-              videoRef.current.srcObject = ev.streams[0];
-              videoRef.current.play().catch(() => {});
-            }
-          } else {
-            remoteMediaStream.addTrack(ev.track);
-            if (videoRef.current && videoRef.current.srcObject !== remoteMediaStream) {
-              videoRef.current.srcObject = remoteMediaStream;
-              videoRef.current.play().catch(() => {});
+        const createPeer = () => {
+          if (pc) {
+            try {
+              pc.close();
+            } catch {
+              // ignore
             }
           }
-          setStreamReady(true);
-          setConnState("live");
+          remoteMediaStream = new MediaStream();
+          pc = new RTCPeerConnection({
+            iceServers: cfg.ice_servers || [{ urls: "stun:stun.l.google.com:19302" }],
+          });
+
+          pc.ontrack = (ev) => {
+            if (cancelled) return;
+            const streamToAttach =
+              ev.streams && ev.streams[0] ? ev.streams[0] : remoteMediaStream;
+            if (!ev.streams || !ev.streams[0]) {
+              remoteMediaStream.addTrack(ev.track);
+            }
+            if (videoRef.current) {
+              if (videoRef.current.srcObject !== streamToAttach) {
+                videoRef.current.srcObject = streamToAttach;
+              }
+              videoRef.current.muted = true;
+              videoRef.current.play().catch(() => {});
+            }
+            gotVideoFrame = true;
+            setStreamReady(true);
+            setPublisherOnline(true);
+            setConnState("live");
+          };
+
+          pc.oniceconnectionstatechange = () => {
+            if (cancelled || !pc) return;
+            if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected") {
+              gotVideoFrame = false;
+              setStreamReady(false);
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "request_offer", viewer_id: currentViewerId }));
+              }
+            }
+          };
+
+          pc.onicecandidate = (ev) => {
+            if (ev.candidate && ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: "ice-candidate",
+                  viewer_id: currentViewerId,
+                  candidate: ev.candidate,
+                })
+              );
+            }
+          };
         };
 
-        pc.onicecandidate = (ev) => {
-          if (ev.candidate && ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: "ice-candidate",
-                viewer_id: currentViewerId,
-                candidate: ev.candidate,
-              })
-            );
+        createPeer();
+
+        offerRetryTimer = setInterval(() => {
+          if (
+            !cancelled &&
+            !gotVideoFrame &&
+            ws &&
+            ws.readyState === WebSocket.OPEN
+          ) {
+            ws.send(JSON.stringify({ type: "request_offer", viewer_id: currentViewerId }));
           }
-        };
+        }, 3000);
 
         ws.onmessage = async (event) => {
           if (cancelled) return;
           try {
             const msg = JSON.parse(event.data);
             if (msg.type === "welcome") {
+              setPublisherOnline(Boolean(msg.publisher_online));
               if (msg.viewer_count !== undefined) {
                 setLiveViewers(Number(msg.viewer_count));
               }
+            } else if (msg.type === "publisher_online") {
+              const online = Boolean(msg.publisher_online);
+              setPublisherOnline(online);
+              if (!online) {
+                gotVideoFrame = false;
+                setStreamReady(false);
+              }
             } else if (msg.type === "offer" && msg.sdp) {
+              if (pc.signalingState !== "stable") {
+                createPeer();
+              }
               await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
               while (pendingCandidates.length > 0) {
                 const c = pendingCandidates.shift();
@@ -202,7 +281,7 @@ export default function LiveBroadcastVideoPlayer({
                 })
               );
             } else if (msg.type === "ice-candidate" && msg.candidate) {
-              if (pc.remoteDescription) {
+              if (pc && pc.remoteDescription) {
                 await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
               } else {
                 pendingCandidates.push(msg.candidate);
@@ -215,37 +294,44 @@ export default function LiveBroadcastVideoPlayer({
             } else if (msg.type === "broadcast_ended") {
               setConnState("ended");
               onStatusSignal?.("ENDED");
-              cleanup();
+              cleanupConnection();
             }
           } catch {
             // ignore signaling parse error
           }
         };
 
-        ws.onclose = () => {
+        ws.onerror = () => {
           if (!cancelled) setConnState("reconnecting");
         };
+
+        ws.onclose = () => {
+          if (!cancelled && broadcastStatus !== "ENDED") {
+            setConnState("reconnecting");
+            scheduleReconnect();
+          }
+        };
       } catch {
-        if (!cancelled) setConnState("reconnecting");
+        if (!cancelled) {
+          setConnState("reconnecting");
+          scheduleReconnect();
+        }
       }
     };
 
     startViewer();
     return () => {
       cancelled = true;
-      cleanup();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      cleanupConnection();
+      if (currentViewerId) {
+        api.leaveBroadcastViewer(broadcastId, currentViewerId).catch(() => {});
+      }
     };
-  }, [broadcastId, roomId]);
+  }, [broadcastId, roomId, broadcastStatus]);
 
   const handleToggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    if (videoRef.current) {
-      videoRef.current.muted = next;
-    }
-    if (audioRef.current) {
-      audioRef.current.muted = next;
-    }
+    setMuted((m) => !m);
   };
 
   const handleToggleFullscreen = () => {
@@ -280,9 +366,11 @@ export default function LiveBroadcastVideoPlayer({
             <Video className="w-6 h-6 text-red-400 animate-pulse" />
           </div>
           <p className="text-xs sm:text-sm font-extrabold text-white">
-            {connState === "reconnecting"
-              ? "Waiting for broadcaster camera stream..."
-              : "Connecting to live tournament camera..."}
+            {publisherOnline
+              ? "Handshaking live WebRTC camera video..."
+              : connState === "reconnecting"
+              ? "Reconnecting to live broadcast room..."
+              : "Waiting for Admin camera stream (keep Live Broadcast tab open)..."}
           </p>
           <p className="text-[11px] text-zinc-400">
             WebRTC Stream Room: {roomId}
