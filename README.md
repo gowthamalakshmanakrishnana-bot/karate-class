@@ -12,12 +12,13 @@ A complete, single-member, no-login Karate Academy Management System built with 
 - **Class Rules & Full-Screen Mode**: Manage Dojo Kun rules on the main dashboard and launch a high-contrast Full-Screen Dojo Display Mode.
 - **Reports & Exports**: Daily Attendance, Monthly Attendance, Monthly Fees Collection, Pending Fees, and Student Performance & Summary reports with **PDF** and **Excel (`.xlsx`)** exports.
 
-## Deploy to Render (1-Click Blueprint)
+## Deploy to Render (1-Click Blueprint with Supabase)
 
 1. Click the Render Blueprint deploy link:
-   `https://render.com/deploy?repo=https://github.com/gowtham072007/karate-class`
-2. Or in the [Render Dashboard](https://dashboard.render.com/), choose **New + → Blueprint** (or **Web Service**), connect `gowtham072007/karate-class`, and Render will automatically detect `render.yaml` and `Dockerfile`.
-   > **Note on SQLite persistence:** Render's Free plan uses an ephemeral filesystem, so SQLite data resets to an empty database when the container redeploys or spins down. For permanent cloud persistence across restarts, attach a Render Persistent Disk mounted at `/app/data` on a paid plan (or point `KARATE_DB_PATH` to a persistent path).
+   `https://render.com/deploy?repo=https://github.com/gowthamalakshmanakrishnana-bot/karate-class`
+2. Or in the [Render Dashboard](https://dashboard.render.com/), choose **New + → Blueprint** (or **Web Service**), connect `gowthamalakshmanakrishnana-bot/karate-class`, and Render will automatically detect `render.yaml` and `Dockerfile`.
+3. Provide the three Supabase environment variables prompted by `render.yaml` (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`). `KARATE_JWT_SECRET` is generated automatically.
+   > **Note on SQLite fallback:** If `DATABASE_URL` is omitted, Render's Free plan uses an ephemeral filesystem, so SQLite data resets when the container redeploys or spins down. Connect Supabase PostgreSQL via `DATABASE_URL` for permanent cloud persistence.
 
 ## Quick Start (Local)
 
