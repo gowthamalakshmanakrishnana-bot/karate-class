@@ -334,6 +334,8 @@ export default function PublicTournamentsSection({ liveData }) {
 
   const liveMatches = liveData?.live_matches || [];
   const latestCompleted = liveData?.latest_completed_match || null;
+  const activeBroadcast = liveData?.active_broadcast || null;
+  const latestEndedBroadcast = liveData?.latest_ended_broadcast || null;
   const weeklyList = liveData?.weekly_tournaments || [];
   const monthlyList = liveData?.monthly_tournaments || [];
   const completedList = liveData?.completed_tournaments || [];
@@ -476,6 +478,29 @@ export default function PublicTournamentsSection({ liveData }) {
               <p className="text-xs text-zinc-500">
                 The live scoreboard automatically appears at the top of the homepage as soon as an Admin starts a tournament match.
               </p>
+            </div>
+          )}
+
+          {/* Ended Broadcast Summary (IF broadcast is ENDED) */}
+          {!activeBroadcast && latestEndedBroadcast && (
+            <div className="rounded-2xl bg-zinc-900 text-white border border-zinc-700 p-4 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400">
+                  Broadcast Ended • {latestEndedBroadcast.tournament_name} ({latestEndedBroadcast.bracket_slot})
+                </p>
+                <p className="text-sm font-extrabold mt-0.5">
+                  {latestEndedBroadcast.red_name} ({latestEndedBroadcast.red_score}) vs{" "}
+                  {latestEndedBroadcast.blue_name} ({latestEndedBroadcast.blue_score})
+                </p>
+                {latestEndedBroadcast.winner_name && (
+                  <p className="text-xs font-bold text-emerald-400 mt-0.5">
+                    Final Winner: {latestEndedBroadcast.winner_name} ({latestEndedBroadcast.win_reason})
+                  </p>
+                )}
+              </div>
+              <span className="px-3 py-1 rounded-full bg-zinc-800 border border-zinc-600 text-zinc-300 text-xs font-bold uppercase">
+                Broadcast Ended
+              </span>
             </div>
           )}
 

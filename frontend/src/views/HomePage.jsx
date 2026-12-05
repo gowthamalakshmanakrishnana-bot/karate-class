@@ -110,6 +110,8 @@ export default function HomePage({ onNavigateLogin }) {
     live_matches: [],
     primary_live_match: null,
     latest_completed_match: null,
+    active_broadcast: null,
+    latest_ended_broadcast: null,
     weekly_tournaments: [],
     monthly_tournaments: [],
     completed_tournaments: [],
@@ -211,6 +213,11 @@ export default function HomePage({ onNavigateLogin }) {
               .on(
                 "postgres_changes",
                 { event: "*", schema: "public", table: "tournament_history" },
+                scheduleRealtimeRefresh
+              )
+              .on(
+                "postgres_changes",
+                { event: "*", schema: "public", table: "live_broadcasts" },
                 scheduleRealtimeRefresh
               )
               .subscribe((status) => {
@@ -449,11 +456,13 @@ export default function HomePage({ onNavigateLogin }) {
         )}
       </header>
 
-      {/* LIVE KUMITE TOURNAMENT SCORECARD (Shown Automatically Above Hero When Live or Paused) */}
+      {/* LIVE KUMITE CAMERA BROADCAST & SCORECARD (Shown Automatically Above Hero When Live or Paused) */}
       <LiveKumiteScoreboardBanner
         liveMatches={liveData.live_matches}
+        activeBroadcast={liveData.active_broadcast}
         clockOffsetMs={clockOffsetMs}
         realtimeConnected={realtimeConnected}
+        onBroadcastRefresh={refreshLiveTournaments}
       />
 
       {/* HERO BANNER */}

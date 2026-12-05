@@ -308,3 +308,13 @@ class TournamentEnableUpdate(BaseModel):
 class TournamentStartMatchRequest(BaseModel):
     start_timer: bool = False
     duration_seconds: Optional[int] = Field(None, ge=10, le=3600)
+
+
+class LiveBroadcastStartRequest(BaseModel):
+    tournament_id: int
+    match_id: int
+    camera_quality: Literal["480p", "720p", "1080p"] = "720p"
+
+
+class LiveBroadcastViewerPing(BaseModel):
+    viewer_id: str = Field(..., min_length=3, max_length=80)

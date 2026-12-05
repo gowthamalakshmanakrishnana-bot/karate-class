@@ -1049,6 +1049,245 @@ def test_live_kumite_homepage_timer_and_progression():
     tour_api.delete_tournament(m_id, actor=master_actor)
 
 
+def test_live_camera_broadcast_rbac_signaling_and_lifecycle():
+    from collections import deque
+    import json
+    import types
+    from fastapi import WebSocketDisconnect
+    import jwt as pyjwt
+    from backend import broadcast as b_api
+    from backend.models import LiveBroadcastStartRequest
+
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    adm = api.create_admin_account(
+        AdminAccountCreate(
+            username="cam_admin",
+            full_name="Camera Staff",
+            password="CamPassword123",
+            recovery_key="cam-rec-1",
+            is_active=True,
+        ),
+        actor=master_actor,
+    )
+    adm_res = api.admin_login(LoginRequest(username="cam_admin", password="CamPassword123"))
+    admin_actor = _actor_from_token(adm_res["token"])
+
+    existing_students = api.list_students(
+        search=None, batch_id=None, gender=None, status="Active", created_by_admin_id=None, actor=master_actor
+    )
+    need = max(0, 2 - len(existing_students))
+    for idx in range(need):
+        api.create_student(
+            StudentCreate(
+                student_code=f"CAM-8{idx}",
+                name=f"Cam Fighter {idx}",
+                age=18,
+                gender="Male",
+                phone=f"922220000{idx}",
+                joining_date="2026-12-01",
+                belt_rank="Black Belt",
+                monthly_fee=1500,
+                status="Active",
+            ),
+            actor=master_actor,
+        )
+    fighters = api.list_students(
+        search=None, batch_id=None, gender=None, status="Active", created_by_admin_id=None, actor=master_actor
+    )[:2]
+    f_ids = [s["id"] for s in fighters]
+
+    t_det = tour_api.create_tournament(
+        TournamentCreate(
+            name="Broadcast Cup",
+            tournament_type="Weekly",
+            scheduled_date="2026-12-05",
+            pairing_mode="manual",
+            is_enabled=True,
+            is_published=True,
+        ),
+        actor=master_actor,
+    )
+    tid = t_det["tournament"]["id"]
+    tour_api.register_participants(tid, TournamentRegisterParticipants(student_ids=f_ids), actor=master_actor)
+    tour_api.generate_knockout_bracket(
+        tid, TournamentGenerateBracket(pairing_mode="manual", ordered_student_ids=f_ids), actor=master_actor
+    )
+    detail = tour_api.get_tournament_detail(tid, actor=master_actor)
+    mid = [m for m in detail["matches"] if not m["is_bye"]][0]["id"]
+
+    # Master Admin starts broadcast -> match automatically becomes Live & visible on homepage
+    b_started = b_api.start_live_broadcast(
+        LiveBroadcastStartRequest(tournament_id=tid, match_id=mid, camera_quality="720p"),
+        actor=master_actor,
+    )
+    bid = b_started["broadcast"]["id"]
+    room_id = b_started["stream_room_id"]
+    assert b_started["broadcast"]["broadcast_status"] == "LIVE"
+    assert b_started["broadcast"]["match_status"] == "Live"
+
+    pub_live = tour_api.get_public_live_tournaments()
+    assert pub_live["active_broadcast"]["id"] == bid
+    assert pub_live["active_broadcast"]["broadcast_status"] == "LIVE"
+
+    # Admin cannot override or stop Master Admin's active broadcast (403)
+    with pytest.raises(HTTPException) as exc_lock:
+        b_api.pause_live_broadcast(bid, actor=admin_actor)
+    assert exc_lock.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc_stop:
+        b_api.stop_live_broadcast(bid, actor=admin_actor)
+    assert exc_stop.value.status_code == 403
+
+    # Duplicate active broadcast on same match blocked
+    with pytest.raises(HTTPException) as exc_dup:
+        b_api.start_live_broadcast(
+            LiveBroadcastStartRequest(tournament_id=tid, match_id=mid, camera_quality="480p"),
+            actor=master_actor,
+        )
+    assert exc_dup.value.status_code == 400
+
+    # Master Pause & Resume
+    p_res = b_api.pause_live_broadcast(bid, actor=master_actor)
+    assert p_res["broadcast"]["broadcast_status"] == "PAUSED"
+    r_res = b_api.resume_live_broadcast(bid, actor=master_actor)
+    assert r_res["broadcast"]["broadcast_status"] == "LIVE"
+
+    # WebRTC multi-viewer WebSocket signaling check (auth + offer/answer + viewer_count)
+    @types.coroutine
+    def _coop_yield():
+        yield
+
+    class _FakeWS:
+        def __init__(self):
+            self.inbox = deque()
+            self.outbox = deque()
+            self.accepted = False
+            self.closed_code = None
+
+        async def accept(self):
+            self.accepted = True
+
+        async def close(self, code=1000, reason=""):
+            self.closed_code = code
+
+        async def send_text(self, text: str):
+            self.outbox.append(json.loads(text))
+
+        async def receive_text(self) -> str:
+            while not self.inbox:
+                await _coop_yield()
+            item = self.inbox.popleft()
+            if item is None:
+                raise WebSocketDisconnect(code=1000)
+            return item
+
+    def _step(coros, ticks=10):
+        for _ in range(ticks):
+            for c in list(coros):
+                try:
+                    c.send(None)
+                except StopIteration:
+                    coros.remove(c)
+
+    bad_ws = _FakeWS()
+    _step([b_api.broadcast_signaling_ws(bad_ws, room_id, role="publisher", token="invalid", viewer_id="")])
+    assert bad_ws.closed_code == 4403
+
+    admin_ws = _FakeWS()
+    _step([b_api.broadcast_signaling_ws(admin_ws, room_id, role="publisher", token=adm_res["token"], viewer_id="")])
+    assert admin_ws.closed_code == 4403
+
+    pub_ws = _FakeWS()
+    v_ws = _FakeWS()
+    tasks = [
+        b_api.broadcast_signaling_ws(pub_ws, room_id, role="publisher", token=master_res["token"], viewer_id="")
+    ]
+    _step(tasks, 5)
+    assert pub_ws.outbox.popleft()["type"] == "viewer_count"
+
+    tasks.append(b_api.broadcast_signaling_ws(v_ws, room_id, role="viewer", token="", viewer_id="spectator-1"))
+    _step(tasks, 5)
+    welcome = v_ws.outbox.popleft()
+    assert welcome["type"] == "welcome" and welcome["viewer_count"] == 1
+    assert pub_ws.outbox.popleft()["type"] == "viewer_joined"
+    assert pub_ws.outbox.popleft()["viewer_count"] == 1
+
+    pub_ws.inbox.append(json.dumps({"type": "offer", "viewer_id": "spectator-1", "sdp": {"type": "offer"}}))
+    _step(tasks, 5)
+    assert v_ws.outbox.popleft()["type"] == "offer"
+
+    v_ws.inbox.append(json.dumps({"type": "answer", "sdp": {"type": "answer"}}))
+    _step(tasks, 5)
+    ans = pub_ws.outbox.popleft()
+    assert ans["type"] == "answer" and ans["viewer_id"] == "spectator-1"
+
+    v_ws.inbox.append(None)
+    pub_ws.inbox.append(None)
+    _step(tasks, 10)
+    assert tasks == []
+
+    # Confirming match automatically ends the active broadcast & preserves history
+    tour_api.confirm_tournament_match(
+        mid,
+        TournamentMatchConfirm(red_score=4, blue_score=1, red_ippon=1, red_yuko=1, blue_yuko=1, win_reason="Points"),
+        actor=master_actor,
+    )
+    pub_after = tour_api.get_public_live_tournaments()
+    assert pub_after["active_broadcast"] is None
+    assert pub_after["latest_ended_broadcast"]["id"] == bid
+    assert pub_after["latest_ended_broadcast"]["broadcast_status"] == "ENDED"
+
+    # Admin can manage own broadcast cleanly + LiveKit JWT token minting check (never exposes secret)
+    t2 = tour_api.create_tournament(
+        TournamentCreate(
+            name="Admin Camera Open",
+            tournament_type="Monthly",
+            scheduled_date="2026-12-05",
+            pairing_mode="manual",
+            is_enabled=True,
+            is_published=True,
+        ),
+        actor=admin_actor,
+    )
+    t2_id = t2["tournament"]["id"]
+    tour_api.register_participants(t2_id, TournamentRegisterParticipants(student_ids=f_ids), actor=admin_actor)
+    tour_api.generate_knockout_bracket(
+        t2_id, TournamentGenerateBracket(pairing_mode="manual", ordered_student_ids=f_ids), actor=admin_actor
+    )
+    m2_id = [m for m in tour_api.get_tournament_detail(t2_id, actor=admin_actor)["matches"] if not m["is_bye"]][0]["id"]
+
+    os.environ["LIVEKIT_URL"] = "wss://demo.livekit.cloud"
+    os.environ["LIVEKIT_API_KEY"] = "lk_key_test"
+    os.environ["LIVEKIT_API_SECRET"] = "lk_super_secret_do_not_expose"
+    try:
+        ab = b_api.start_live_broadcast(
+            LiveBroadcastStartRequest(tournament_id=t2_id, match_id=m2_id, camera_quality="1080p"),
+            actor=admin_actor,
+        )
+        assert ab["streaming_provider"] == "livekit"
+        pub_claims = pyjwt.decode(ab["publisher_token"], "lk_super_secret_do_not_expose", algorithms=["HS256"])
+        assert pub_claims["video"]["canPublish"] is True
+
+        v_cfg = b_api.get_public_viewer_config(ab["broadcast"]["id"])
+        assert "lk_super_secret_do_not_expose" not in str(v_cfg)
+        v_claims = pyjwt.decode(v_cfg["viewer_token"], "lk_super_secret_do_not_expose", algorithms=["HS256"])
+        assert v_claims["video"]["canPublish"] is False
+        assert v_claims["video"]["canSubscribe"] is True
+    finally:
+        os.environ.pop("LIVEKIT_URL", None)
+        os.environ.pop("LIVEKIT_API_KEY", None)
+        os.environ.pop("LIVEKIT_API_SECRET", None)
+
+    stopped = b_api.stop_live_broadcast(ab["broadcast"]["id"], actor=admin_actor)
+    assert stopped["broadcast"]["broadcast_status"] == "ENDED"
+
+    tour_api.delete_tournament(tid, actor=master_actor)
+    tour_api.delete_tournament(t2_id, actor=master_actor)
+    api.delete_admin_account(adm["id"], actor=master_actor)
+
+
 def test_frontend_dist_exists():
     dist_index = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
     assert dist_index.exists()
