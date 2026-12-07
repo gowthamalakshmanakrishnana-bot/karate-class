@@ -3058,11 +3058,9 @@ def get_scorecard_reports(
 
 from .tournaments import router as tournaments_router
 from .db_admin import router as db_admin_router
-from .broadcast import router as broadcast_router
 
 app.include_router(tournaments_router)
 app.include_router(db_admin_router)
-app.include_router(broadcast_router)
 
 # ---------------- FRONTEND STATIC SERVING ----------------
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

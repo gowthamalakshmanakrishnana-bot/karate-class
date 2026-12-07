@@ -493,10 +493,6 @@ def _init_postgres(conn: PgCompatConnection) -> None:
     if realtime_migration.exists():
         conn.executescript(realtime_migration.read_text(encoding="utf-8"))
 
-    broadcast_migration = BASE_DIR / "supabase" / "migrations" / "004_live_broadcasts.sql"
-    if broadcast_migration.exists():
-        conn.executescript(broadcast_migration.read_text(encoding="utf-8"))
-
     _seed_system_defaults(conn)
     conn.commit()
 
@@ -855,23 +851,6 @@ def _init_sqlite(conn: sqlite3.Connection) -> None:
             is_published INTEGER NOT NULL DEFAULT 1,
             completed_at TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-
-        CREATE TABLE IF NOT EXISTS live_broadcasts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
-            match_id INTEGER NOT NULL REFERENCES tournament_matches(id) ON DELETE CASCADE,
-            started_by_admin_id INTEGER,
-            started_by_role TEXT NOT NULL DEFAULT '' CHECK (started_by_role IN ('', 'master_admin', 'admin')),
-            started_by_name TEXT NOT NULL DEFAULT '',
-            stream_room_id TEXT NOT NULL UNIQUE,
-            streaming_provider TEXT NOT NULL DEFAULT 'webrtc_signaling' CHECK (streaming_provider IN ('livekit', 'webrtc_signaling')),
-            camera_quality TEXT NOT NULL DEFAULT '720p' CHECK (camera_quality IN ('480p', '720p', '1080p')),
-            broadcast_status TEXT NOT NULL DEFAULT 'LIVE' CHECK (broadcast_status IN ('LIVE', 'PAUSED', 'ENDED')),
-            started_at TEXT NOT NULL DEFAULT (datetime('now')),
-            ended_at TEXT NOT NULL DEFAULT '',
-            viewer_count INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
         """
     )

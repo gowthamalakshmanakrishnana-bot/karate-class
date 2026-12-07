@@ -2465,10 +2465,6 @@ def confirm_tournament_match(
         if nxt_ready_row:
             next_ready_match = dict(nxt_ready_row)
 
-        from .broadcast import end_match_broadcasts
-
-        ended_rooms = end_match_broadcasts(conn, match_id)
-
         conn.commit()
         _broadcast_live_update(
             "match_confirmed",
@@ -2476,7 +2472,6 @@ def confirm_tournament_match(
                 "tournament_id": m["tournament_id"],
                 "match_id": match_id,
                 "champion_declared": champion_declared,
-                "ended_broadcast_rooms": ended_rooms,
             },
         )
 
@@ -3057,18 +3052,12 @@ def get_public_live_tournaments() -> Dict[str, Any]:
         monthly_tournaments = [t for t in enriched_tournaments if t["tournament_type"] == "Monthly"]
         completed_tournaments = [t for t in enriched_tournaments if t["status"] == "Completed"]
 
-        from .broadcast import get_public_broadcast_snapshot
-
-        b_snap = get_public_broadcast_snapshot(conn)
-
         return {
             "server_time": _utc_now_iso(),
             "settings": t_settings,
             "live_matches": live_matches,
             "primary_live_match": live_matches[0] if live_matches else None,
             "latest_completed_match": completed_matches_flat[0] if completed_matches_flat else None,
-            "active_broadcast": b_snap["active_broadcast"],
-            "latest_ended_broadcast": b_snap["latest_ended_broadcast"],
             "weekly_tournaments": weekly_tournaments,
             "monthly_tournaments": monthly_tournaments,
             "completed_tournaments": completed_tournaments,

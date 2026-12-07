@@ -312,38 +312,6 @@ export const api = {
   getAdminLeaderboard: (params) =>
     request(`/leaderboard/admin${buildQuery(params)}`),
 
-  // Live Tournament Camera Broadcasts
-  getBroadcasts: () => request("/broadcasts"),
-  startLiveBroadcast: (data) =>
-    request("/broadcasts/start", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  getBroadcastPublisherToken: (broadcastId) =>
-    request(`/broadcasts/${broadcastId}/publisher-token`),
-  pauseLiveBroadcast: (broadcastId) =>
-    request(`/broadcasts/${broadcastId}/pause`, { method: "POST" }),
-  resumeLiveBroadcast: (broadcastId) =>
-    request(`/broadcasts/${broadcastId}/resume`, { method: "POST" }),
-  stopLiveBroadcast: (broadcastId) =>
-    request(`/broadcasts/${broadcastId}/stop`, { method: "POST" }),
-  getPublicBroadcastViewerConfig: (broadcastId) =>
-    request(`/public/broadcasts/${broadcastId}/viewer-config`, {
-      skipAuthRedirect: true,
-    }),
-  pingBroadcastViewer: (broadcastId, viewerId) =>
-    request(`/public/broadcasts/${broadcastId}/viewer-ping`, {
-      method: "POST",
-      body: JSON.stringify({ viewer_id: viewerId }),
-      skipAuthRedirect: true,
-    }),
-  leaveBroadcastViewer: (broadcastId, viewerId) =>
-    request(`/public/broadcasts/${broadcastId}/viewer-leave`, {
-      method: "POST",
-      body: JSON.stringify({ viewer_id: viewerId }),
-      skipAuthRedirect: true,
-    }),
-
   // Master-Only SQLite Database Backup & Restore
   getDatabaseStatus: () => request("/database/status"),
   createDatabaseBackup: () =>
