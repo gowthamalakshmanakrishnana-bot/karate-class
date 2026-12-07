@@ -284,7 +284,7 @@ export default function AcademyFourBoxesSection({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-extrabold uppercase tracking-[0.22em] text-red-600">
-                      Box 1 • Kumite Events
+                      Kumite Events
                     </span>
                     {tournamentCounts.live > 0 && (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black uppercase">
@@ -460,7 +460,7 @@ export default function AcademyFourBoxesSection({
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-extrabold uppercase tracking-[0.22em] text-amber-400">
-                    Box 2 • Official Rankings
+                    Official Rankings
                   </span>
                   <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-white mt-1">
                     Tournament Leaderboard &amp; Champions
@@ -693,7 +693,7 @@ export default function AcademyFourBoxesSection({
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-extrabold uppercase tracking-[0.22em] text-blue-700">
-                    Box 3 • Dojo Schedule
+                    Dojo Schedule
                   </span>
                   <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-zinc-950 mt-1">
                     Class Timetable
@@ -802,7 +802,7 @@ export default function AcademyFourBoxesSection({
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-extrabold uppercase tracking-[0.22em] text-amber-800">
-                    Box 4 • Dojo Kun &amp; Etiquette
+                    Dojo Kun &amp; Etiquette
                   </span>
                   <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-zinc-950 mt-1">
                     Academy Class Rules
