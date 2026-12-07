@@ -147,7 +147,7 @@ function PublicBracketView({ tournament }) {
   );
 }
 
-function TournamentDetailCard({ tournament }) {
+export function TournamentDetailCard({ tournament }) {
   return (
     <div className="rounded-2xl bg-white border border-zinc-200 shadow-xs overflow-hidden">
       {/* Header */}
