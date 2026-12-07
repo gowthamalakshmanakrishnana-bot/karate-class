@@ -91,9 +91,7 @@ export default function HomePage({ onNavigateLogin }) {
   const [selectedDay, setSelectedDay] = useState("All");
   const [leaderboard, setLeaderboard] = useState({
     top_overall: [],
-    top_weekly: [],
     top_monthly: [],
-    weekly_champions: [],
     monthly_champions: [],
     history: [],
   });
@@ -102,7 +100,6 @@ export default function HomePage({ onNavigateLogin }) {
     live_matches: [],
     primary_live_match: null,
     latest_completed_match: null,
-    weekly_tournaments: [],
     monthly_tournaments: [],
     completed_tournaments: [],
   });

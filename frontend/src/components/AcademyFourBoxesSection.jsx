@@ -119,21 +119,23 @@ export default function AcademyFourBoxesSection({
   selectedDay,
   onSelectDay,
 }) {
-  const [tournamentFilter, setTournamentFilter] = useState("all"); // all | weekly | monthly | live | completed
+  const [tournamentFilter, setTournamentFilter] = useState("all"); // all | upcoming | live | completed
   const [selectedTournamentModal, setSelectedTournamentModal] = useState(null);
-  const [leaderboardTab, setLeaderboardTab] = useState("podium"); // podium | overall | weekly | monthly
+  const [leaderboardTab, setLeaderboardTab] = useState("podium"); // podium | monthly
   const [ruleCategoryFilter, setRuleCategoryFilter] = useState("All");
 
-  // Box 1: Merge & deduplicate weekly, monthly & completed tournaments
+  // Box 1: Merge & deduplicate Monthly & completed Monthly tournaments only
   const allTournaments = useMemo(() => {
     const map = new Map();
+    const completedMonthly = (liveData?.completed_tournaments || []).filter(
+      (t) => t.tournament_type === "Monthly"
+    );
     const lists = [
-      ...(liveData?.weekly_tournaments || []),
       ...(liveData?.monthly_tournaments || []),
-      ...(liveData?.completed_tournaments || []),
+      ...completedMonthly,
     ];
     for (const item of lists) {
-      if (item && !map.has(item.id)) {
+      if (item && item.tournament_type === "Monthly" && !map.has(item.id)) {
         map.set(item.id, item);
       }
     }
@@ -163,30 +165,21 @@ export default function AcademyFourBoxesSection({
   const filteredTournaments = useMemo(() => {
     return allTournaments.filter((t) => {
       const st = getTournamentDisplayStatus(t);
-      if (tournamentFilter === "weekly") return t.tournament_type === "Weekly";
-      if (tournamentFilter === "monthly") return t.tournament_type === "Monthly";
+      if (tournamentFilter === "upcoming") return st === "Upcoming";
       if (tournamentFilter === "live") return st.startsWith("Live");
       if (tournamentFilter === "completed") return st === "Completed";
       return true;
     });
   }, [allTournaments, tournamentFilter]);
 
-  // Box 2: Top 3 podium winners & active leaderboard rows
+  // Box 2: Top 3 podium winners & Monthly leaderboard rows
   const podiumTop3 = useMemo(() => {
-    const src =
-      (leaderboard?.top_overall?.length
-        ? leaderboard.top_overall
-        : leaderboard?.top_weekly?.length
-        ? leaderboard.top_weekly
-        : leaderboard?.top_monthly) || [];
-    return src.slice(0, 3);
+    return (leaderboard?.top_monthly || []).slice(0, 3);
   }, [leaderboard]);
 
   const activeLeaderboardRows = useMemo(() => {
-    if (leaderboardTab === "weekly") return leaderboard?.top_weekly || [];
-    if (leaderboardTab === "monthly") return leaderboard?.top_monthly || [];
-    return leaderboard?.top_overall || [];
-  }, [leaderboard, leaderboardTab]);
+    return leaderboard?.top_monthly || [];
+  }, [leaderboard]);
 
   // Box 3: Filtered timetable
   const filteredTimetable = useMemo(() => {
@@ -233,7 +226,7 @@ export default function AcademyFourBoxesSection({
             Tournaments, Champions, Timetable &amp; Dojo Rules
           </h2>
           <p className="text-sm text-zinc-600 mt-2 leading-relaxed">
-            Explore upcoming Weekly and Monthly Kumite tournaments, top podium winners, class schedules, and academy discipline guidelines in one organized view.
+            Explore upcoming Monthly Kumite tournaments, top podium winners, class schedules, and academy discipline guidelines in one organized view.
           </p>
         </div>
       </div>
@@ -241,7 +234,7 @@ export default function AcademyFourBoxesSection({
       {/* FOUR SEPARATE INFORMATION BOXES — 2 × 2 Grid on Desktop, Single Column on Mobile */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8 items-stretch">
         {/* =================================================================
-            BOX 1: WEEKLY & MONTHLY KUMITE TOURNAMENTS
+            BOX 1: MONTHLY KUMITE TOURNAMENTS
         ================================================================== */}
         <article
           id="tournaments"
@@ -251,8 +244,8 @@ export default function AcademyFourBoxesSection({
           <CardHeader
             icon={Swords}
             eyebrow="Kumite Championships"
-            title="Weekly & Monthly Kumite Tournaments"
-            description="Check upcoming tournament dates, schedules, current bout status (Upcoming, Live, Completed), and full knockout brackets."
+            title="Monthly Kumite Tournaments"
+            description="Check upcoming monthly tournament dates, schedules, current bout status (Upcoming, Live, Completed), and full knockout brackets."
             rightBadge={
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {tournamentCounts.live > 0 && (
@@ -274,8 +267,7 @@ export default function AcademyFourBoxesSection({
               <div className="flex flex-wrap gap-1 rounded-xl bg-zinc-100 p-1">
                 {[
                   { id: "all", label: "All" },
-                  { id: "weekly", label: "Weekly" },
-                  { id: "monthly", label: "Monthly" },
+                  { id: "upcoming", label: `Upcoming (${tournamentCounts.upcoming})` },
                   { id: "live", label: `Live (${tournamentCounts.live})` },
                   { id: "completed", label: `Completed (${tournamentCounts.completed})` },
                 ].map((tab) => (
@@ -293,10 +285,6 @@ export default function AcademyFourBoxesSection({
                   </button>
                 ))}
               </div>
-
-              <div className="flex items-center gap-2 text-[11px] font-bold text-zinc-500">
-                <span className="text-amber-600">{tournamentCounts.upcoming} Upcoming</span>
-              </div>
             </div>
 
             {/* Tournament Cards List */}
@@ -305,10 +293,10 @@ export default function AcademyFourBoxesSection({
                 <div className="h-full min-h-[220px] rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 p-6 flex flex-col items-center justify-center text-center gap-2">
                   <Swords className="w-8 h-8 text-zinc-400" />
                   <p className="text-sm font-extrabold text-zinc-800">
-                    No {tournamentFilter === "all" ? "" : `${tournamentFilter} `}Tournaments Scheduled Yet
+                    No {tournamentFilter === "all" ? "" : `${tournamentFilter} `}Monthly Tournaments Scheduled Yet
                   </p>
                   <p className="text-xs text-zinc-500 max-w-sm">
-                    Weekly and Monthly Kumite tournament schedules, dates, and live brackets will appear here automatically once scheduled by an Admin.
+                    Monthly Kumite tournament schedules, dates, and live brackets will appear here automatically once scheduled by an Admin.
                   </p>
                 </div>
               ) : (
@@ -329,14 +317,8 @@ export default function AcademyFourBoxesSection({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
-                              t.tournament_type === "Weekly"
-                                ? "bg-blue-600 text-white"
-                                : "bg-red-600 text-white"
-                            }`}
-                          >
-                            {t.tournament_type}
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-red-600 text-white">
+                            Monthly
                           </span>
                           <span
                             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
@@ -430,12 +412,12 @@ export default function AcademyFourBoxesSection({
           <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-zinc-950 to-red-600" />
           <CardHeader
             icon={Trophy}
-            eyebrow="Top Fighters & Podium"
+            eyebrow="Monthly Podium & Rankings"
             title="Tournament Leaderboard & Champions"
-            description="Official academy rankings featuring 1st, 2nd, and 3rd place winners alongside Weekly and Monthly Kumite champions."
+            description="Official Monthly Kumite rankings featuring 1st, 2nd, and 3rd place winners alongside Monthly Kumite champions."
             rightBadge={
               <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold uppercase shrink-0">
-                Top Rankings
+                Monthly Rankings
               </span>
             }
           />
@@ -445,15 +427,13 @@ export default function AcademyFourBoxesSection({
             <div className="flex flex-wrap gap-1 rounded-xl bg-zinc-100 p-1">
               {[
                 { id: "podium", label: "Podium & Champions" },
-                { id: "overall", label: "Overall Top 10" },
-                { id: "weekly", label: "Weekly Rankings" },
-                { id: "monthly", label: "Monthly Rankings" },
+                { id: "monthly", label: "Monthly Top 10" },
               ].map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setLeaderboardTab(tab.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
                     leaderboardTab === tab.id
                       ? "bg-red-600 text-white shadow-xs"
                       : "text-zinc-600 hover:text-zinc-950"
@@ -470,7 +450,7 @@ export default function AcademyFourBoxesSection({
                 <div className="space-y-2">
                   <p className="text-[11px] font-black uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
                     <Medal className="w-3.5 h-3.5 text-amber-500" />
-                    1st, 2nd &amp; 3rd Place Podium Leaders
+                    1st, 2nd &amp; 3rd Place Monthly Podium Leaders
                   </p>
 
                   {podiumTop3.length === 0 ? (
@@ -543,81 +523,37 @@ export default function AcademyFourBoxesSection({
                   )}
                 </div>
 
-                {/* Separated Weekly & Monthly Champions */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Weekly Champions */}
-                  <div className="rounded-2xl border border-blue-200/80 bg-blue-50/40 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-black text-zinc-950">
-                        <Crown className="w-4 h-4 text-blue-600" />
-                        Weekly Champions
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black uppercase">
-                        Weekly
-                      </span>
-                    </div>
-
-                    {(leaderboard?.weekly_champions || []).length === 0 ? (
-                      <p className="text-xs text-zinc-500 py-3 text-center bg-white/80 rounded-xl border border-dashed border-blue-200">
-                        No weekly champions yet
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {leaderboard.weekly_champions.slice(0, 3).map((c) => (
-                          <div
-                            key={c.tournament_id}
-                            className="flex items-center gap-2.5 bg-white rounded-xl border border-blue-100 p-2"
-                          >
-                            <StudentAvatar
-                              name={c.champion_name}
-                              photoUrl={c.champion_photo}
-                              size="sm"
-                              bgClass="bg-blue-600 text-white"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-black text-zinc-950 truncate">
-                                {c.champion_name}
-                              </p>
-                              <p className="text-[10px] text-zinc-500 truncate">
-                                {c.tournament_name} • {formatDateNice(c.scheduled_date)}
-                              </p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                {/* Monthly Kumite Champions */}
+                <div className="rounded-2xl border border-red-200/80 bg-red-50/40 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-zinc-950">
+                      <Crown className="w-4 h-4 text-red-600" />
+                      Monthly Kumite Champions
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-black uppercase">
+                      Monthly Winners
+                    </span>
                   </div>
 
-                  {/* Monthly Champions */}
-                  <div className="rounded-2xl border border-red-200/80 bg-red-50/40 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-black text-zinc-950">
-                        <Trophy className="w-4 h-4 text-red-600" />
-                        Monthly Champions
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-black uppercase">
-                        Monthly
-                      </span>
-                    </div>
-
-                    {(leaderboard?.monthly_champions || []).length === 0 ? (
-                      <p className="text-xs text-zinc-500 py-3 text-center bg-white/80 rounded-xl border border-dashed border-red-200">
-                        No monthly champions yet
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {leaderboard.monthly_champions.slice(0, 3).map((c) => (
-                          <div
-                            key={c.tournament_id}
-                            className="flex items-center gap-2.5 bg-white rounded-xl border border-red-100 p-2"
-                          >
+                  {(leaderboard?.monthly_champions || []).length === 0 ? (
+                    <p className="text-xs text-zinc-500 py-4 text-center bg-white/80 rounded-xl border border-dashed border-red-200">
+                      Monthly Kumite tournament champions will appear here once finalized.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {leaderboard.monthly_champions.slice(0, 4).map((c) => (
+                        <div
+                          key={c.tournament_id}
+                          className="flex items-center justify-between gap-3 bg-white rounded-xl border border-red-100 p-2.5"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
                             <StudentAvatar
                               name={c.champion_name}
                               photoUrl={c.champion_photo}
                               size="sm"
                               bgClass="bg-red-600 text-white"
                             />
-                            <div className="min-w-0 flex-1">
+                            <div className="min-w-0">
                               <p className="text-xs font-black text-zinc-950 truncate">
                                 {c.champion_name}
                               </p>
@@ -626,23 +562,28 @@ export default function AcademyFourBoxesSection({
                               </p>
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                          {c.runner_up_name && (
+                            <span className="text-[10px] font-bold text-zinc-500 shrink-0 truncate max-w-[130px]">
+                              2nd: {c.runner_up_name}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
-              /* Full Rankings List (Overall / Weekly / Monthly Top 10) */
+              /* Monthly Top 10 Rankings List */
               <div className="flex-1 space-y-2 max-h-[390px] overflow-y-auto pr-1">
                 {activeLeaderboardRows.length === 0 ? (
                   <div className="h-full min-h-[220px] rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 p-6 flex flex-col items-center justify-center text-center gap-2">
                     <Award className="w-8 h-8 text-zinc-400" />
                     <p className="text-sm font-extrabold text-zinc-800">
-                      No {leaderboardTab} Rankings Recorded Yet
+                      No Monthly Rankings Recorded Yet
                     </p>
                     <p className="text-xs text-zinc-500 max-w-sm">
-                      Student points, wins, and official rankings populate automatically as Kumite matches conclude.
+                      Student points, wins, and official monthly rankings populate automatically as Monthly Kumite matches conclude.
                     </p>
                   </div>
                 ) : (
@@ -702,9 +643,9 @@ export default function AcademyFourBoxesSection({
           <div className="h-1.5 w-full bg-gradient-to-r from-zinc-950 via-red-600 to-zinc-950" />
           <CardHeader
             icon={Clock}
-            eyebrow="Weekly Schedule"
+            eyebrow="Training Schedule"
             title="Class Timetable"
-            description="Clear weekly dojo training days, batch timings, instructors, and focus areas for students and parents."
+            description="Clear dojo training days, batch timings, instructors, and focus areas for students and parents."
             rightBadge={
               <span className="px-2.5 py-1 rounded-full bg-zinc-100 text-zinc-700 text-[10px] font-extrabold uppercase shrink-0">
                 {homeData?.timetable?.length || 0} Sessions
@@ -746,7 +687,7 @@ export default function AcademyFourBoxesSection({
                       : `No Classes on ${selectedDay}`}
                   </p>
                   <p className="text-xs text-zinc-500 max-w-sm">
-                    Weekly training days, start/end timings, batches, and instructors added in the Admin Timetable appear here automatically.
+                    Dojo class days, start/end timings, batches, and instructors added in the Admin Timetable appear here automatically.
                   </p>
                 </div>
               ) : (
