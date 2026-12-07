@@ -203,9 +203,8 @@ export default function AcademyFourBoxesSection({
     });
   }, [allTournaments, tournamentFilter]);
 
-  // BOX 2 DATA: Leaderboard & 1st / 2nd / 3rd Champions
+  // BOX 2 DATA: Leaderboard & 1st / 2nd / 3rd Champions (Monthly & Overall)
   const activeRankings = useMemo(() => {
-    if (leaderboardTab === "weekly") return leaderboard?.top_weekly || [];
     if (leaderboardTab === "monthly") return leaderboard?.top_monthly || [];
     return leaderboard?.top_overall || [];
   }, [leaderboard, leaderboardTab]);
@@ -214,7 +213,6 @@ export default function AcademyFourBoxesSection({
     if (activeRankings.length > 0) return activeRankings.slice(0, 3);
     const fallback =
       leaderboard?.top_overall ||
-      leaderboard?.top_weekly ||
       leaderboard?.top_monthly ||
       [];
     return fallback.slice(0, 3);
@@ -487,7 +485,6 @@ export default function AcademyFourBoxesSection({
               <div className="inline-flex rounded-xl bg-zinc-800/90 border border-zinc-700 p-1">
                 {[
                   { id: "overall", label: "Overall Rankings" },
-                  { id: "weekly", label: "Weekly Rankings" },
                   { id: "monthly", label: "Monthly Rankings" },
                 ].map((tab) => (
                   <button
@@ -590,48 +587,8 @@ export default function AcademyFourBoxesSection({
               )}
             </div>
 
-            {/* Weekly & Monthly Champions Summary */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-              <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4 space-y-3">
-                <p className="text-xs font-extrabold uppercase tracking-wider text-blue-400">
-                  Recent Weekly Champions
-                </p>
-                {(leaderboard?.weekly_champions || []).length === 0 ? (
-                  <p className="text-xs text-zinc-400 py-3">
-                    No weekly champions recorded yet.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {leaderboard.weekly_champions.slice(0, 3).map((c) => (
-                      <div
-                        key={c.tournament_id}
-                        className="flex items-center justify-between gap-3 rounded-xl bg-zinc-950/80 border border-zinc-800 p-2.5"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <StudentAvatar
-                            name={c.champion_name}
-                            photoUrl={c.champion_photo}
-                            size="sm"
-                            bgClass="bg-blue-600 text-white"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-black text-white truncate">
-                              {c.champion_name}
-                            </p>
-                            <p className="text-[11px] text-zinc-400 truncate">
-                              {c.tournament_name} • {formatDateNice(c.scheduled_date)}
-                            </p>
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-black px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 shrink-0">
-                          Champion
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
+            {/* Monthly Champions Summary */}
+            <div className="pt-1">
               <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4 space-y-3">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-red-400">
                   Recent Monthly Champions
@@ -641,8 +598,8 @@ export default function AcademyFourBoxesSection({
                     No monthly champions recorded yet.
                   </p>
                 ) : (
-                  <div className="space-y-2">
-                    {leaderboard.monthly_champions.slice(0, 3).map((c) => (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {leaderboard.monthly_champions.slice(0, 6).map((c) => (
                       <div
                         key={c.tournament_id}
                         className="flex items-center justify-between gap-3 rounded-xl bg-zinc-950/80 border border-zinc-800 p-2.5"
@@ -951,7 +908,6 @@ export default function AcademyFourBoxesSection({
           <div className="inline-flex rounded-xl bg-zinc-100 p-1">
             {[
               { id: "overall", label: "Top 10 Overall" },
-              { id: "weekly", label: "Weekly Rankings" },
               { id: "monthly", label: "Monthly Rankings" },
             ].map((tab) => (
               <button

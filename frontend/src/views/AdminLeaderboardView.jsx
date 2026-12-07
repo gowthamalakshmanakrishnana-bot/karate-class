@@ -133,7 +133,7 @@ export default function AdminLeaderboardView({ notify }) {
             Admin Leaderboard Management
           </h2>
           <p className="text-xs text-zinc-500">
-            Weekly &amp; Monthly Kumite rankings, category filters, match result corrections with audit history, and homepage publishing
+            Overall &amp; Monthly Kumite rankings, category filters, match result corrections with audit history, and homepage publishing
           </p>
         </div>
 
@@ -168,11 +168,10 @@ export default function AdminLeaderboardView({ notify }) {
       {section === "rankings" && (
         <div className="rounded-2xl bg-white border border-zinc-200 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-3">
-            {/* Overall / Weekly / Monthly Type Tabs */}
+            {/* Overall / Monthly Type Tabs */}
             <div className="inline-flex rounded-xl bg-white border border-zinc-200 p-1">
               {[
                 { id: "Overall", label: "All Rankings" },
-                { id: "Weekly", label: "Weekly Kumite" },
                 { id: "Monthly", label: "Monthly Kumite" },
               ].map((t) => (
                 <button
