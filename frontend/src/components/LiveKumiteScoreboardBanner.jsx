@@ -71,13 +71,8 @@ export default function LiveKumiteScoreboardBanner({
   const [selectedMatchId, setSelectedMatchId] = useState(null);
   const [remainingSec, setRemainingSec] = useState(0);
 
-  const monthlyLiveMatches = liveMatches.filter(
-    (m) => m.tournament_type === "Monthly"
-  );
   const activeMatch =
-    monthlyLiveMatches.find((m) => m.id === selectedMatchId) ||
-    monthlyLiveMatches[0] ||
-    null;
+    liveMatches.find((m) => m.id === selectedMatchId) || liveMatches[0] || null;
 
   useEffect(() => {
     if (!activeMatch) return;
@@ -144,9 +139,9 @@ export default function LiveKumiteScoreboardBanner({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {monthlyLiveMatches.length > 1 && (
+            {liveMatches.length > 1 && (
               <div className="flex flex-wrap items-center gap-1">
-                {monthlyLiveMatches.map((m) => (
+                {liveMatches.map((m) => (
                   <button
                     key={m.id}
                     type="button"
@@ -157,7 +152,7 @@ export default function LiveKumiteScoreboardBanner({
                         : "bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800"
                     }`}
                   >
-                    {m.bracket_slot}
+                    {m.tournament_type}: {m.bracket_slot}
                   </button>
                 ))}
               </div>
