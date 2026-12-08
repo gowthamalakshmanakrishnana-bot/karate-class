@@ -4,7 +4,6 @@ import {
   ChevronDown,
   Clock,
   Home,
-  LogIn,
   Menu,
   Phone,
   ScrollText,
@@ -32,7 +31,6 @@ export default function SiteHeader({
   onNavigateSection,
   onNavigateLogin,
 }) {
-  const [loginDropdownOpen, setLoginDropdownOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [adminExpanded, setAdminExpanded] = useState(false);
   const headerRef = useRef(null);
@@ -40,13 +38,11 @@ export default function SiteHeader({
   useEffect(() => {
     const onDocClick = (e) => {
       if (headerRef.current && !headerRef.current.contains(e.target)) {
-        setLoginDropdownOpen(false);
         setMenuOpen(false);
       }
     };
     const onKey = (e) => {
       if (e.key === "Escape") {
-        setLoginDropdownOpen(false);
         setMenuOpen(false);
       }
     };
@@ -60,12 +56,10 @@ export default function SiteHeader({
 
   const handleLinkClick = (href) => {
     setMenuOpen(false);
-    setLoginDropdownOpen(false);
     onNavigateSection?.(href);
   };
 
   const handlePortalClick = (mode) => {
-    setLoginDropdownOpen(false);
     setMenuOpen(false);
     setAdminExpanded(false);
     onNavigateLogin?.(mode);
@@ -76,7 +70,7 @@ export default function SiteHeader({
       ref={headerRef}
       className="fixed top-0 left-0 right-0 z-50 bg-[#0a0a0c]/95 backdrop-blur-md text-white border-b border-white/10 shadow-lg"
     >
-      {/* Single Clean Horizontal Bar: Logo + Academy Name | LOGIN + Hamburger */}
+      {/* Single Clean Horizontal Bar: Logo + Academy Name | White Hamburger (☰) */}
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4 flex-nowrap">
         {/* Left: Logo (Red Rounded-Square) + Academy Name */}
         <a
@@ -95,79 +89,11 @@ export default function SiteHeader({
           </span>
         </a>
 
-        {/* Right: Bright Red LOGIN Button + White Hamburger Menu (☰) */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginDropdownOpen((v) => !v);
-                setMenuOpen(false);
-              }}
-              aria-expanded={loginDropdownOpen}
-              aria-haspopup="menu"
-              className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-extrabold uppercase tracking-wide transition-all cursor-pointer shadow-lg shadow-red-600/35 whitespace-nowrap"
-            >
-              <LogIn className="w-4 h-4 shrink-0 text-white" />
-              <span>LOGIN</span>
-              <ChevronDown
-                className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                  loginDropdownOpen ? "rotate-180" : ""
-                }`}
-              />
-            </button>
-
-            {loginDropdownOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 mt-2 w-60 rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl p-2 z-50 animate-scale-pop"
-              >
-                <p className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest text-zinc-400">
-                  Select Login Portal
-                </p>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => handlePortalClick("master")}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-sm font-bold text-white hover:bg-red-600/20 border border-transparent hover:border-red-500/40 transition-colors cursor-pointer"
-                >
-                  <div className="w-8 h-8 rounded-lg bg-red-600 flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-4 h-4 text-white" />
-                  </div>
-                  <div>
-                    <p className="leading-tight">Master Admin Login</p>
-                    <p className="text-[11px] font-medium text-zinc-400">
-                      Full academy authority
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => handlePortalClick("admin")}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-sm font-bold text-white hover:bg-blue-600/20 border border-transparent hover:border-blue-500/40 transition-colors cursor-pointer mt-1"
-                >
-                  <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
-                    <UserCog className="w-4 h-4 text-white" />
-                  </div>
-                  <div>
-                    <p className="leading-tight">Admin Login</p>
-                    <p className="text-[11px] font-medium text-zinc-400">
-                      Staff &amp; operations panel
-                    </p>
-                  </div>
-                </button>
-              </div>
-            )}
-          </div>
-
+        {/* Right: White Hamburger Menu (☰) */}
+        <div className="flex items-center shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setMenuOpen((v) => !v);
-              setLoginDropdownOpen(false);
-            }}
+            onClick={() => setMenuOpen((v) => !v)}
             aria-label="Toggle navigation menu"
             aria-expanded={menuOpen}
             className="inline-flex items-center justify-center p-2 rounded-xl text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
