@@ -144,11 +144,11 @@ export default function AcademyFourBoxesSection({
   selectedDay,
   onSelectDay,
 }) {
-  const [tournamentFilter, setTournamentFilter] = useState("all"); // all | weekly | monthly | live | completed
+  const [tournamentFilter, setTournamentFilter] = useState("all"); // all | upcoming | live | completed
   const [selectedTournamentDetail, setSelectedTournamentDetail] = useState(null);
   const [tournamentModalOpen, setTournamentModalOpen] = useState(false);
 
-  const [leaderboardTab, setLeaderboardTab] = useState("overall"); // overall | weekly | monthly
+  const [leaderboardTab, setLeaderboardTab] = useState("overall"); // overall | monthly
   const [leaderboardModalOpen, setLeaderboardModalOpen] = useState(false);
 
   const [timetableModalOpen, setTimetableModalOpen] = useState(false);
@@ -156,16 +156,18 @@ export default function AcademyFourBoxesSection({
   const [ruleFilter, setRuleFilter] = useState("All");
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
 
-  // BOX 1 DATA: Weekly & Monthly Kumite Tournaments
+  // BOX 1 DATA: Monthly Kumite Tournaments only
   const allTournaments = useMemo(() => {
     const map = new Map();
+    const completedMonthly = (liveData?.completed_tournaments || []).filter(
+      (t) => t.tournament_type === "Monthly"
+    );
     const lists = [
-      ...(liveData?.weekly_tournaments || []),
       ...(liveData?.monthly_tournaments || []),
-      ...(liveData?.completed_tournaments || []),
+      ...completedMonthly,
     ];
     for (const item of lists) {
-      if (item && !map.has(item.id)) {
+      if (item && item.tournament_type === "Monthly" && !map.has(item.id)) {
         map.set(item.id, item);
       }
     }
@@ -195,8 +197,7 @@ export default function AcademyFourBoxesSection({
   const filteredTournaments = useMemo(() => {
     return allTournaments.filter((t) => {
       const st = getTournamentDisplayStatus(t);
-      if (tournamentFilter === "weekly") return t.tournament_type === "Weekly";
-      if (tournamentFilter === "monthly") return t.tournament_type === "Monthly";
+      if (tournamentFilter === "upcoming") return st === "Upcoming";
       if (tournamentFilter === "live") return st.startsWith("Live");
       if (tournamentFilter === "completed") return st === "Completed";
       return true;
@@ -264,7 +265,7 @@ export default function AcademyFourBoxesSection({
       {/* SINGLE-COLUMN VERTICAL LAYOUT — Exact Order: Tournaments -> Leaderboard -> Timetable -> Rules */}
       <div className="flex flex-col gap-8 lg:gap-10">
         {/* =================================================================
-            BOX 1 – WEEKLY & MONTHLY KUMITE TOURNAMENTS
+            BOX 1 – MONTHLY KUMITE TOURNAMENTS
             Background: Warm Crimson-Tinted Ivory
         ================================================================== */}
         <article
@@ -292,10 +293,10 @@ export default function AcademyFourBoxesSection({
                     )}
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-zinc-950 mt-1">
-                    Weekly &amp; Monthly Kumite Tournaments
+                    Monthly Kumite Tournaments
                   </h2>
                   <p className="text-sm text-zinc-600 mt-1 max-w-2xl">
-                    View upcoming weekly and monthly Kumite schedules, match dates, live tournament status, and official knockout brackets.
+                    View upcoming monthly Kumite schedules, match dates, live tournament status, and official knockout brackets.
                   </p>
                 </div>
               </div>
@@ -316,8 +317,7 @@ export default function AcademyFourBoxesSection({
               <div className="flex flex-wrap gap-1.5 rounded-xl bg-white border border-red-200/70 p-1 shadow-2xs">
                 {[
                   { id: "all", label: `All (${tournamentCounts.total})` },
-                  { id: "weekly", label: "Weekly" },
-                  { id: "monthly", label: "Monthly" },
+                  { id: "upcoming", label: `Upcoming (${tournamentCounts.upcoming})` },
                   { id: "live", label: `Live (${tournamentCounts.live})` },
                   { id: "completed", label: `Completed (${tournamentCounts.completed})` },
                 ].map((tab) => (
@@ -354,7 +354,7 @@ export default function AcademyFourBoxesSection({
                   No {tournamentFilter === "all" ? "" : `${tournamentFilter} `}Tournaments Scheduled Right Now
                 </p>
                 <p className="text-xs text-zinc-500 max-w-lg mx-auto">
-                  Weekly and Monthly Kumite dates, timings, live match status, and full brackets appear here automatically once scheduled by an Admin.
+                  Monthly Kumite dates, timings, live match status, and full brackets appear here automatically once scheduled by an Admin.
                 </p>
               </div>
             ) : (
@@ -370,13 +370,7 @@ export default function AcademyFourBoxesSection({
                     >
                       <div className="space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase ${
-                              t.tournament_type === "Weekly"
-                                ? "bg-blue-600 text-white"
-                                : "bg-red-600 text-white"
-                            }`}
-                          >
+                          <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase bg-red-600 text-white">
                             {t.tournament_type} Kumite
                           </span>
                           <span
@@ -864,12 +858,12 @@ export default function AcademyFourBoxesSection({
         open={tournamentModalOpen}
         onClose={() => setTournamentModalOpen(false)}
         icon={Swords}
-        title="Weekly & Monthly Kumite Tournament Details"
+        title="Monthly Kumite Tournament Details"
         subtitle="Select any tournament to inspect scheduled bouts, live match status, and full knockout bracket."
       >
         {allTournaments.length === 0 ? (
           <div className="rounded-2xl bg-zinc-50 border border-dashed border-zinc-200 p-10 text-center text-sm text-zinc-500">
-            No tournaments are currently scheduled. Check back soon for upcoming Weekly and Monthly Kumite tournaments.
+            No monthly tournaments are currently scheduled. Check back soon for upcoming Monthly Kumite tournaments.
           </div>
         ) : (
           <div className="space-y-5">
@@ -1016,7 +1010,7 @@ export default function AcademyFourBoxesSection({
         onClose={() => setTimetableModalOpen(false)}
         icon={Clock}
         title="Full Academy Class Timetable"
-        subtitle="Complete weekly dojo schedule across all training days and student batches."
+        subtitle="Complete dojo schedule across all training days and student batches."
       >
         <div className="space-y-4">
           <div className="flex flex-wrap gap-1.5">

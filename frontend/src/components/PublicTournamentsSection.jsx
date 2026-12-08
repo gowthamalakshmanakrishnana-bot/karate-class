@@ -154,13 +154,7 @@ export function TournamentDetailCard({ tournament }) {
       <div className="px-5 py-4 bg-zinc-950 text-white flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`px-2.5 py-0.5 rounded text-[10px] font-black uppercase ${
-                tournament.tournament_type === "Weekly"
-                  ? "bg-blue-600 text-white"
-                  : "bg-red-600 text-white"
-              }`}
-            >
+            <span className="px-2.5 py-0.5 rounded text-[10px] font-black uppercase bg-red-600 text-white">
               {tournament.tournament_type} Kumite
             </span>
             <span
@@ -330,24 +324,27 @@ export function TournamentDetailCard({ tournament }) {
 }
 
 export default function PublicTournamentsSection({ liveData }) {
-  const [activeTab, setActiveTab] = useState("live"); // live | weekly | monthly | completed
+  const [activeTab, setActiveTab] = useState("live"); // live | monthly | completed
 
-  const liveMatches = liveData?.live_matches || [];
-  const latestCompleted = liveData?.latest_completed_match || null;
-  const weeklyList = liveData?.weekly_tournaments || [];
+  const liveMatches = (liveData?.live_matches || []).filter(
+    (m) => m.tournament_type === "Monthly"
+  );
+  const latestCompleted =
+    liveData?.latest_completed_match?.tournament_type === "Monthly"
+      ? liveData.latest_completed_match
+      : null;
   const monthlyList = liveData?.monthly_tournaments || [];
-  const completedList = liveData?.completed_tournaments || [];
+  const completedList = (liveData?.completed_tournaments || []).filter(
+    (t) => t.tournament_type === "Monthly"
+  );
 
   const tabs = [
     { id: "live", label: "LIVE NOW", count: liveMatches.length },
-    { id: "weekly", label: "WEEKLY TOURNAMENT", count: weeklyList.length },
     { id: "monthly", label: "MONTHLY TOURNAMENTS", count: monthlyList.length },
     { id: "completed", label: "COMPLETED TOURNAMENTS", count: completedList.length },
   ];
 
-  const upcomingPreview = [...weeklyList, ...monthlyList].filter(
-    (t) => t.status !== "Completed"
-  );
+  const upcomingPreview = monthlyList.filter((t) => t.status !== "Completed");
 
   return (
     <section
@@ -360,7 +357,7 @@ export default function PublicTournamentsSection({ liveData }) {
             Live &amp; Scheduled Tournaments
           </span>
           <h2 className="text-3xl font-black tracking-tight text-zinc-950 mt-1">
-            Weekly &amp; Monthly Kumite Tournaments
+            Monthly Kumite Tournaments
           </h2>
           <p className="text-xs sm:text-sm text-zinc-500 mt-1">
             Real-time match scorecards, knockout brackets, upcoming bouts, and official tournament results
