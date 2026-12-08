@@ -4,10 +4,6 @@ import {
   Shield,
   ShieldCheck,
   UserCog,
-  LogIn,
-  ChevronDown,
-  Menu,
-  X,
   Award,
   Swords,
   Flame,
@@ -18,19 +14,9 @@ import {
   Layers,
 } from "lucide-react";
 import { api } from "../api";
+import SiteHeader from "../components/SiteHeader";
 import LiveKumiteScoreboardBanner from "../components/LiveKumiteScoreboardBanner";
 import AcademyFourBoxesSection from "../components/AcademyFourBoxesSection";
-
-const NAV_LINKS = [
-  { label: "Home", href: "#home" },
-  { label: "About Academy", href: "#about" },
-  { label: "Training Programs", href: "#programs" },
-  { label: "Tournaments", href: "#tournaments" },
-  { label: "Leaderboard", href: "#leaderboard" },
-  { label: "Timetable", href: "#timetable" },
-  { label: "Class Rules", href: "#rules" },
-  { label: "Contact", href: "#contact" },
-];
 
 const ACADEMY_HIGHLIGHTS = [
   {
@@ -73,7 +59,11 @@ const CORE_PROGRAMS = [
   },
 ];
 
-export default function HomePage({ onNavigateLogin }) {
+export default function HomePage({
+  onNavigateLogin,
+  pendingSection = "",
+  onClearPendingSection,
+}) {
   const [homeData, setHomeData] = useState({
     academy: {
       academy_name: "Karate Academy",
@@ -86,8 +76,6 @@ export default function HomePage({ onNavigateLogin }) {
     rules: [],
   });
   const [loading, setLoading] = useState(true);
-  const [loginDropdownOpen, setLoginDropdownOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState("All");
   const [leaderboard, setLeaderboard] = useState({
     top_overall: [],
@@ -108,7 +96,6 @@ export default function HomePage({ onNavigateLogin }) {
   });
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
-  const dropdownRef = useRef(null);
   const refreshTimerRef = useRef(null);
 
   const refreshLiveTournaments = useCallback(async () => {
@@ -235,26 +222,6 @@ export default function HomePage({ onNavigateLogin }) {
     return () => clearInterval(iv);
   }, [realtimeConnected, refreshLiveTournaments]);
 
-  useEffect(() => {
-    const onDocClick = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
-        setLoginDropdownOpen(false);
-      }
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        setLoginDropdownOpen(false);
-        setMobileMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, []);
-
   const academy = homeData.academy || {};
   const academyName = (academy.academy_name || "Karate Academy").trim();
   const toTitleCase = (str) =>
@@ -264,177 +231,34 @@ export default function HomePage({ onNavigateLogin }) {
   const firstWord = words.length > 1 ? words.slice(0, -1).join(" ") : "Karate";
   const lastWord = words.length > 1 ? words[words.length - 1] : words[0] || "Academy";
 
-  const handleNavClick = (href) => {
-    setMobileMenuOpen(false);
+  const handleNavClick = useCallback((href) => {
+    if (!href || href === "#home") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
     const el = document.querySelector(href);
     if (el) {
       el.scrollIntoView({ behavior: "smooth" });
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingSection) return;
+    const t = setTimeout(() => {
+      handleNavClick(pendingSection);
+      onClearPendingSection?.();
+    }, 60);
+    return () => clearTimeout(t);
+  }, [pendingSection, handleNavClick, onClearPendingSection]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100">
-      {/* TOP NAVIGATION BAR */}
-      <header className="sticky top-0 z-50 bg-zinc-950/92 backdrop-blur-md text-white border-b border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          {/* Brand */}
-          <a
-            href="#home"
-            onClick={(e) => {
-              e.preventDefault();
-              handleNavClick("#home");
-            }}
-            className="flex items-center gap-2.5 shrink-0"
-          >
-            <div className="w-9 h-9 rounded-xl bg-red-600 flex items-center justify-center shadow-md shadow-red-600/30">
-              <Shield className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-sm font-black uppercase tracking-wider text-white">
-              {academyName}
-            </span>
-          </a>
-
-          {/* Desktop Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-1">
-            {NAV_LINKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleNavClick(item.href);
-                }}
-                className="px-3 py-2 rounded-lg text-xs font-bold uppercase tracking-wider text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
-              >
-                {item.label}
-              </a>
-            ))}
-          </nav>
-
-          {/* Top-Right LOGIN Dropdown + Mobile Hamburger */}
-          <div className="flex items-center gap-2.5">
-            <div className="relative" ref={dropdownRef}>
-              <button
-                type="button"
-                onClick={() => setLoginDropdownOpen((v) => !v)}
-                aria-expanded={loginDropdownOpen}
-                aria-haspopup="menu"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-extrabold tracking-wide transition-all cursor-pointer shadow-lg shadow-red-600/30"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>LOGIN</span>
-                <ChevronDown
-                  className={`w-4 h-4 transition-transform duration-150 ${
-                    loginDropdownOpen ? "rotate-180" : ""
-                  }`}
-                />
-              </button>
-
-              {loginDropdownOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl p-2 z-50 animate-scale-pop"
-                >
-                  <p className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest text-zinc-400">
-                    Select Login Portal
-                  </p>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setLoginDropdownOpen(false);
-                      onNavigateLogin("master");
-                    }}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-sm font-bold text-white hover:bg-red-600/20 border border-transparent hover:border-red-500/40 transition-colors cursor-pointer"
-                  >
-                    <div className="w-8 h-8 rounded-lg bg-red-600 flex items-center justify-center shrink-0">
-                      <ShieldCheck className="w-4 h-4 text-white" />
-                    </div>
-                    <div>
-                      <p className="leading-tight">Master Admin Login</p>
-                      <p className="text-[11px] font-medium text-zinc-400">
-                        Full academy authority
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setLoginDropdownOpen(false);
-                      onNavigateLogin("admin");
-                    }}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-sm font-bold text-white hover:bg-blue-600/20 border border-transparent hover:border-blue-500/40 transition-colors cursor-pointer mt-1"
-                  >
-                    <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
-                      <UserCog className="w-4 h-4 text-white" />
-                    </div>
-                    <div>
-                      <p className="leading-tight">Admin Login</p>
-                      <p className="text-[11px] font-medium text-zinc-400">
-                        Staff &amp; operations panel
-                      </p>
-                    </div>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label="Toggle navigation menu"
-              className="lg:hidden p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Drawer */}
-        {mobileMenuOpen && (
-          <div className="lg:hidden border-t border-white/10 bg-zinc-950 px-4 py-4 space-y-1">
-            {NAV_LINKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleNavClick(item.href);
-                }}
-                className="block px-3 py-2.5 rounded-xl text-sm font-bold text-zinc-200 hover:bg-white/10"
-              >
-                {item.label}
-              </a>
-            ))}
-            <div className="pt-3 mt-2 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigateLogin("master");
-                }}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-red-600 text-white text-xs font-extrabold cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                Master Admin Login
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigateLogin("admin");
-                }}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-blue-600 text-white text-xs font-extrabold cursor-pointer"
-              >
-                <UserCog className="w-4 h-4" />
-                Admin Login
-              </button>
-            </div>
-          </div>
-        )}
-      </header>
+    <div className="min-h-screen pt-16 flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100">
+      {/* REUSABLE FIXED TOP NAVIGATION BAR */}
+      <SiteHeader
+        academyName={academyName}
+        onNavigateSection={handleNavClick}
+        onNavigateLogin={onNavigateLogin}
+      />
 
       {/* LIVE KUMITE TOURNAMENT SCORECARD (Shown Automatically Above Hero When Live or Paused) */}
       <LiveKumiteScoreboardBanner
@@ -446,7 +270,7 @@ export default function HomePage({ onNavigateLogin }) {
       {/* HERO BANNER */}
       <section
         id="home"
-        className="relative min-h-[82vh] flex items-center justify-center overflow-hidden bg-zinc-950 text-white px-4 py-20"
+        className="scroll-mt-16 relative min-h-[82vh] flex items-center justify-center overflow-hidden bg-zinc-950 text-white px-4 py-20"
       >
         <div
           className="absolute inset-0 bg-cover bg-center bg-no-repeat scale-105"
@@ -520,7 +344,7 @@ export default function HomePage({ onNavigateLogin }) {
       </section>
 
       {/* ABOUT ACADEMY & HIGHLIGHTS */}
-      <section id="about" className="py-16 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full">
+      <section id="about" className="scroll-mt-20 py-16 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full">
         <div className="max-w-2xl mb-10">
           <span className="text-xs font-extrabold uppercase tracking-[0.25em] text-red-600">
             About Academy
@@ -557,7 +381,7 @@ export default function HomePage({ onNavigateLogin }) {
       </section>
 
       {/* TRAINING PROGRAMS & REGISTERED BATCHES */}
-      <section id="programs" className="py-16 bg-zinc-950 text-white">
+      <section id="programs" className="scroll-mt-20 py-16 bg-zinc-950 text-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
@@ -631,7 +455,7 @@ export default function HomePage({ onNavigateLogin }) {
       />
 
       {/* CONTACT & PROFESSIONAL FOOTER */}
-      <footer id="contact" className="mt-auto bg-zinc-950 text-white border-t border-zinc-800">
+      <footer id="contact" className="scroll-mt-20 mt-auto bg-zinc-950 text-white border-t border-zinc-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 md:grid-cols-3 gap-8">
           <div>
             <div className="flex items-center gap-2.5 mb-3">
