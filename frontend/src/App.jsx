@@ -73,6 +73,7 @@ export default function App() {
     if (p.includes("admin-login")) return "admin_login";
     return "home";
   });
+  const [pendingSection, setPendingSection] = useState("");
   const [currentUser, setCurrentUser] = useState(null);
 
   const [activeView, setActiveView] = useState("dashboard");
@@ -230,6 +231,12 @@ export default function App() {
     window.history.pushState(null, "", "/");
   };
 
+  const handleNavigateHomeSection = (href) => {
+    setPendingSection(href || "#home");
+    setPublicPage("home");
+    window.history.pushState(null, "", "/");
+  };
+
   const handleNavigate = (viewId) => {
     // Prevent non-Master Admin from navigating to Master-only tabs
     if ((viewId === "admins" || viewId === "database") && currentUser?.role !== "master_admin") {
@@ -268,6 +275,8 @@ export default function App() {
       return (
         <>
           <HomePage
+            pendingSection={pendingSection}
+            onClearPendingSection={() => setPendingSection("")}
             onNavigateLogin={(mode) => {
               if (publicPreviewMode) {
                 window.location.href = mode === "admin" ? "/admin-login" : "/master-login";
@@ -286,6 +295,7 @@ export default function App() {
           mode={publicPage === "admin_login" ? "admin" : "master"}
           onSwitchMode={handleSwitchLoginMode}
           onBackHome={handleBackHome}
+          onNavigateSection={handleNavigateHomeSection}
           masterConfigured={masterConfigured}
           academyName={academyName}
           onAuthSuccess={handleAuthSuccess}
