@@ -89,7 +89,7 @@ export default function SiteHeader({
           <div className="w-9 h-9 rounded-xl bg-red-600 flex items-center justify-center shadow-md shadow-red-600/35 shrink-0">
             <Shield className="w-5 h-5 text-white" />
           </div>
-          <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-white whitespace-nowrap truncate max-w-[150px] sm:max-w-none">
+          <span className="text-[11px] sm:text-sm font-black uppercase tracking-wider text-white whitespace-nowrap truncate max-w-[165px] sm:max-w-none">
             {academyName}
           </span>
         </a>
@@ -125,7 +125,7 @@ export default function SiteHeader({
               }}
               aria-expanded={loginDropdownOpen}
               aria-haspopup="menu"
-              className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-extrabold uppercase tracking-wide transition-all cursor-pointer shadow-lg shadow-red-600/35 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-extrabold uppercase tracking-wide transition-all cursor-pointer shadow-lg shadow-red-600/35 whitespace-nowrap"
             >
               <LogIn className="w-4 h-4 shrink-0 text-white" />
               <span>LOGIN</span>
@@ -222,25 +222,25 @@ export default function SiteHeader({
                 }}
                 className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold text-white hover:bg-white/10 transition-colors"
               >
-                <Icon className="w-4 h-4 text-red-500 shrink-0" />
+                <Icon className="w-4 h-4 text-white shrink-0" />
                 <span>{item.label}</span>
               </a>
             );
           })}
 
-          {/* 9. Login Menu Item with Portals */}
-          <div className="pt-1">
+          {/* 9. Admin Menu Item with Portals */}
+          <div className="pt-1 border-t border-white/10 mt-1">
             <button
               type="button"
               onClick={() => setMobileLoginExpanded((v) => !v)}
-              className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold bg-red-600 hover:bg-red-500 text-white transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold text-white hover:bg-white/10 transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-3">
-                <LogIn className="w-4 h-4 text-white shrink-0" />
-                <span>Login</span>
+                <UserCog className="w-4 h-4 text-white shrink-0" />
+                <span>Admin</span>
               </span>
               <ChevronDown
-                className={`w-4 h-4 transition-transform duration-200 ${
+                className={`w-4 h-4 text-white transition-transform duration-200 ${
                   mobileLoginExpanded ? "rotate-180" : ""
                 }`}
               />
