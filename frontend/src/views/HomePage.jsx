@@ -309,36 +309,6 @@ export default function HomePage({
             {academy.academy_subtitle ||
               "Forge unshakable discipline, physical power, and sharp martial technique through structured Kihon, Kata, and Kumite training for all ages."}
           </p>
-
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-            <a
-              href="#programs"
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavClick("#programs");
-              }}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-extrabold shadow-lg shadow-red-600/30 transition-all"
-            >
-              Explore Training Programs
-              <ArrowRight className="w-4 h-4" />
-            </a>
-            <button
-              type="button"
-              onClick={() => onNavigateLogin("master")}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-zinc-900/85 hover:bg-zinc-800 border border-white/20 text-white text-sm font-bold transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-red-400" />
-              Master Admin Login
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateLogin("admin")}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-zinc-900/85 hover:bg-zinc-800 border border-blue-500/40 text-white text-sm font-bold transition-colors cursor-pointer"
-            >
-              <UserCog className="w-4 h-4 text-blue-400" />
-              Admin Login
-            </button>
-          </div>
         </div>
       </section>
 
