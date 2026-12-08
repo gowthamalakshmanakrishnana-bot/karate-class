@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import Modal from "../components/Modal";
-import SiteHeader from "../components/SiteHeader";
 
 function KarateSilhouette({ className = "w-11 h-11" }) {
   return (
@@ -36,7 +35,6 @@ export default function LoginPages({
   mode, // "master" | "admin"
   onSwitchMode,
   onBackHome,
-  onNavigateSection,
   masterConfigured,
   academyName = "Karate Academy",
   onAuthSuccess,
@@ -150,19 +148,7 @@ export default function LoginPages({
   const lastWord = words.length > 1 ? words[words.length - 1] : words[0] || "Academy";
 
   return (
-    <div className="relative min-h-screen pt-16 flex flex-col justify-between overflow-hidden bg-zinc-950 text-white font-poppins">
-      <SiteHeader
-        academyName={academyName}
-        onNavigateSection={(href) => {
-          if (onNavigateSection) {
-            onNavigateSection(href);
-          } else {
-            onBackHome?.();
-          }
-        }}
-        onNavigateLogin={(target) => handleModeSwitch(target)}
-      />
-
+    <div className="relative min-h-screen flex flex-col justify-between overflow-hidden bg-zinc-950 text-white font-poppins">
       {/* High-Resolution Karate Dojo Background Image */}
       <div
         className="fixed inset-0 bg-cover bg-center bg-no-repeat scale-105"
@@ -187,8 +173,8 @@ export default function LoginPages({
         aria-hidden="true"
       />
 
-      {/* Top Dojo Brand Banner */}
-      <div className="relative z-10 pt-5 pb-1 px-4 text-center">
+      {/* Top Dojo Header */}
+      <header className="relative z-10 pt-5 pb-1 px-4 text-center">
         {onBackHome && (
           <div className="max-w-7xl mx-auto flex justify-start mb-2">
             <button
@@ -210,7 +196,7 @@ export default function LoginPages({
         <p className="font-poppins text-[11px] sm:text-xs font-bold tracking-[0.32em] text-zinc-200 uppercase mt-2.5 drop-shadow">
           Discipline • Strength • Self Defence
         </p>
-      </div>
+      </header>
 
       {/* Center Dark Transparent Login Panel */}
       <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-6">

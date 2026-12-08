@@ -14,7 +14,6 @@ import {
   Layers,
 } from "lucide-react";
 import { api } from "../api";
-import SiteHeader from "../components/SiteHeader";
 import LiveKumiteScoreboardBanner from "../components/LiveKumiteScoreboardBanner";
 import AcademyFourBoxesSection from "../components/AcademyFourBoxesSection";
 
@@ -59,11 +58,7 @@ const CORE_PROGRAMS = [
   },
 ];
 
-export default function HomePage({
-  onNavigateLogin,
-  pendingSection = "",
-  onClearPendingSection,
-}) {
+export default function HomePage({ onNavigateLogin }) {
   const [homeData, setHomeData] = useState({
     academy: {
       academy_name: "Karate Academy",
@@ -242,24 +237,8 @@ export default function HomePage({
     }
   }, []);
 
-  useEffect(() => {
-    if (!pendingSection) return;
-    const t = setTimeout(() => {
-      handleNavClick(pendingSection);
-      onClearPendingSection?.();
-    }, 60);
-    return () => clearTimeout(t);
-  }, [pendingSection, handleNavClick, onClearPendingSection]);
-
   return (
-    <div className="min-h-screen pt-16 flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100">
-      {/* REUSABLE FIXED TOP NAVIGATION BAR */}
-      <SiteHeader
-        academyName={academyName}
-        onNavigateSection={handleNavClick}
-        onNavigateLogin={onNavigateLogin}
-      />
-
+    <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100">
       {/* LIVE KUMITE TOURNAMENT SCORECARD (Shown Automatically Above Hero When Live or Paused) */}
       <LiveKumiteScoreboardBanner
         liveMatches={liveData.live_matches}
