@@ -21,17 +21,21 @@ import {
   UserPlus,
   ArrowRight,
   Search,
+  Calendar,
+  Clock,
+  PauseCircle,
 } from "lucide-react";
 import { api } from "../api";
 import Modal from "../components/Modal";
 import ConfirmDialog from "../components/ConfirmDialog";
 import StudentAvatar from "../components/StudentAvatar";
+import MatchScheduleCard from "../components/MatchScheduleCard";
 import TournamentMatchScoreboard from "./tournaments/TournamentMatchScoreboard";
-import { BELT_RANKS, formatDateNice, getTodayISO } from "../utils/format";
+import { BELT_RANKS, formatDateNice, formatTime12h, getTodayISO } from "../utils/format";
 
 const emptyTournamentForm = {
   name: "",
-  tournament_type: "Weekly",
+  tournament_type: "Monthly",
   scheduled_date: getTodayISO(),
   pairing_mode: "random",
   is_enabled: true,
@@ -56,7 +60,7 @@ export default function TournamentsView({ notify }) {
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [subTab, setSubTab] = useState("bracket"); // participants | bracket | history
+  const [subTab, setSubTab] = useState("schedule"); // participants | schedule | bracket | history
 
   // Create / Edit modal
   const [formOpen, setFormOpen] = useState(false);
@@ -89,9 +93,19 @@ export default function TournamentsView({ notify }) {
   const [pairingOpen, setPairingOpen] = useState(false);
   const [pairingDraft, setPairingDraft] = useState([]);
 
-  // Scoreboard Modal
+  // Scoreboard & Schedule Editor Modals
   const [activeMatch, setActiveMatch] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [schedModalOpen, setSchedModalOpen] = useState(false);
+  const [schedMatch, setSchedMatch] = useState(null);
+  const [schedForm, setSchedForm] = useState({
+    match_number: 1,
+    scheduled_time: "09:00",
+    weight_category: "Open Weight",
+    age_category: "Open Age",
+    status: "Scheduled",
+  });
+  const [savingSched, setSavingSched] = useState(false);
 
   const loadTournaments = useCallback(async () => {
     setLoading(true);
@@ -280,16 +294,66 @@ export default function TournamentsView({ notify }) {
     try {
       const updated = await api.startTournament(t.id);
       setDetail(updated);
+      setSubTab("schedule");
       await loadTournaments();
       const firstLive = (updated.matches || []).find(
         (m) => m.id === updated.started_match_id || (!m.is_bye && (m.status === "Live" || m.status === "Paused"))
       );
       if (firstLive) {
         setActiveMatch(firstLive);
-        notify(`${t.name} is LIVE on the public homepage!`);
+        notify(`${t.name} is LIVE — Match Schedule & Scoreboard updated!`);
       } else {
-        notify(`${t.name} started!`);
+        notify(`${t.name} started! Match Schedule displayed.`);
       }
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
+
+  const openScheduleEditor = (m) => {
+    setSchedMatch(m);
+    setSchedForm({
+      match_number: Number(m.match_number || 1),
+      scheduled_time: m.scheduled_time || "09:00",
+      weight_category: m.weight_category || "Open Weight",
+      age_category: m.age_category || "Open Age",
+      status: m.status === "Paused" ? "Paused" : m.status || "Scheduled",
+    });
+    setSchedModalOpen(true);
+  };
+
+  const handleSaveScheduleEdit = async (e) => {
+    e.preventDefault();
+    if (!schedMatch) return;
+    setSavingSched(true);
+    try {
+      await api.updateTournamentMatchSchedule(schedMatch.id, {
+        match_number: Number(schedForm.match_number) || 1,
+        scheduled_time: schedForm.scheduled_time,
+        weight_category: schedForm.weight_category,
+        age_category: schedForm.age_category,
+        status: schedMatch.status === "Completed" ? undefined : schedForm.status,
+      });
+      notify("Match schedule saved & synced to homepage");
+      setSchedModalOpen(false);
+      await Promise.all([loadDetail(activeTournament.id, true), loadTournaments()]);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSavingSched(false);
+    }
+  };
+
+  const handleTogglePostpone = async (m) => {
+    try {
+      const nextStatus = m.status === "Postponed" ? "Scheduled" : "Postponed";
+      await api.updateTournamentMatchSchedule(m.id, { status: nextStatus });
+      notify(
+        nextStatus === "Postponed"
+          ? `Match #${m.match_number || m.id} marked Postponed`
+          : `Match #${m.match_number || m.id} restored to Upcoming`
+      );
+      await Promise.all([loadDetail(activeTournament.id, true), loadTournaments()]);
     } catch (err) {
       notify(err.message, "error");
     }
@@ -748,9 +812,10 @@ export default function TournamentsView({ notify }) {
                       </button>
                     )}
 
-                  <div className="inline-flex rounded-xl bg-zinc-900 p-1">
+                  <div className="inline-flex flex-wrap rounded-xl bg-zinc-900 p-1">
                     {[
                       { id: "participants", label: "Participants & Categories", icon: Users },
+                      { id: "schedule", label: "Match Schedule", icon: Calendar },
                       { id: "bracket", label: "Knockout Bracket", icon: GitBranch },
                       { id: "history", label: "Match Results & Log", icon: History },
                     ].map((tabItem) => {
@@ -1096,6 +1161,178 @@ export default function TournamentsView({ notify }) {
                   </div>
                 </div>
               )}
+
+              {/* TAB: MATCH SCHEDULE */}
+              {subTab === "schedule" && (() => {
+                const nonByeMatches = (detail.matches || []).filter((m) => !m.is_bye);
+                const liveScheduled = nonByeMatches.filter(
+                  (m) => m.status === "Live" || m.status === "Paused"
+                );
+                const upcomingScheduled = nonByeMatches.filter(
+                  (m) => m.status === "Scheduled" || m.status === "Postponed"
+                );
+                const completedScheduled = nonByeMatches.filter(
+                  (m) => m.status === "Completed"
+                );
+                const nextUpId = detail.next_up_match?.id || null;
+
+                const renderAdminActions = (m) => {
+                  const canStart =
+                    Boolean(m.red_student_id && m.blue_student_id) &&
+                    m.status !== "Completed";
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {m.status === "Live" ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setActiveMatch(m)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              <Radio className="w-3 h-3 animate-pulse" />
+                              Live Scoreboard
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePauseBracketMatch(m)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-zinc-950 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Pause className="w-3 h-3" />
+                              Pause
+                            </button>
+                          </>
+                        ) : m.status === "Paused" ? (
+                          <button
+                            type="button"
+                            onClick={() => handleStartBracketMatch(m, true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <Play className="w-3 h-3" />
+                            Resume Live
+                          </button>
+                        ) : canStart ? (
+                          <button
+                            type="button"
+                            onClick={() => handleStartBracketMatch(m, false)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-red-600 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <Play className="w-3 h-3" />
+                            Start Match
+                          </button>
+                        ) : null}
+
+                        {m.status !== "Completed" && (
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePostpone(m)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-100 hover:bg-orange-200 text-orange-800 text-[11px] font-bold cursor-pointer"
+                          >
+                            <PauseCircle className="w-3 h-3" />
+                            {m.status === "Postponed" ? "Restore Upcoming" : "Postpone"}
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openScheduleEditor(m)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        Edit Schedule
+                      </button>
+                    </div>
+                  );
+                };
+
+                return (
+                  <div className="p-6 space-y-6">
+                    {nonByeMatches.length === 0 ? (
+                      <div className="py-12 text-center space-y-3 border border-dashed border-zinc-300 rounded-2xl">
+                        <Calendar className="w-8 h-8 text-zinc-400 mx-auto" />
+                        <p className="text-sm font-bold text-zinc-700">
+                          No Matches Scheduled Yet
+                        </p>
+                        <p className="text-xs text-zinc-500">
+                          Generate the knockout bracket first, then click Start Tournament to activate and broadcast the schedule.
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        {/* 1. Currently Live Match (Always at Top) */}
+                        <div className="space-y-3">
+                          <h4 className="text-xs font-black uppercase tracking-widest text-red-600 flex items-center gap-1.5">
+                            <Radio className="w-4 h-4 animate-pulse" />
+                            Currently Live Match ({liveScheduled.length})
+                          </h4>
+                          {liveScheduled.length === 0 ? (
+                            <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-4 text-xs text-zinc-500 text-center">
+                              No match is live right now. Click <strong>Start Tournament</strong> or <strong>Start Match</strong> on an upcoming bout below.
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                              {liveScheduled.map((m, idx) => (
+                                <MatchScheduleCard
+                                  key={m.id}
+                                  match={m}
+                                  index={idx}
+                                  adminActions={renderAdminActions(m)}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 2. Upcoming & Postponed Matches */}
+                        <div className="space-y-3">
+                          <h4 className="text-xs font-black uppercase tracking-widest text-blue-700 flex items-center gap-1.5">
+                            <Clock className="w-4 h-4" />
+                            Upcoming &amp; Scheduled Matches ({upcomingScheduled.length})
+                          </h4>
+                          {upcomingScheduled.length === 0 ? (
+                            <p className="text-xs text-zinc-500">
+                              All scheduled bouts have been completed or are currently live.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                              {upcomingScheduled.map((m, idx) => (
+                                <MatchScheduleCard
+                                  key={m.id}
+                                  match={m}
+                                  index={idx}
+                                  isNextUp={m.id === nextUpId}
+                                  adminActions={renderAdminActions(m)}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 3. Completed Matches */}
+                        {completedScheduled.length > 0 && (
+                          <div className="space-y-3">
+                            <h4 className="text-xs font-black uppercase tracking-widest text-emerald-700 flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4" />
+                              Completed Matches ({completedScheduled.length})
+                            </h4>
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                              {completedScheduled.map((m, idx) => (
+                                <MatchScheduleCard
+                                  key={m.id}
+                                  match={m}
+                                  index={idx}
+                                  adminActions={renderAdminActions(m)}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* TAB 2: KNOCKOUT BRACKET */}
               {subTab === "bracket" && (
@@ -1758,6 +1995,105 @@ export default function TournamentsView({ notify }) {
             : ""
         }
       />
+
+      {/* Match Schedule Editor Modal */}
+      <Modal
+        open={schedModalOpen}
+        onClose={() => setSchedModalOpen(false)}
+        title={`Edit Match Schedule${schedMatch ? ` — Match #${schedMatch.match_number || schedMatch.id}` : ""}`}
+        subtitle="Update match number, match time, weight/age category, or postpone/activate the bout"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSaveScheduleEdit} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Match Number
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={schedForm.match_number}
+                onChange={(e) => setSchedForm({ ...schedForm, match_number: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Match Time
+              </label>
+              <input
+                type="time"
+                value={schedForm.scheduled_time}
+                onChange={(e) => setSchedForm({ ...schedForm, scheduled_time: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm font-bold"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Weight Category
+              </label>
+              <input
+                type="text"
+                value={schedForm.weight_category}
+                onChange={(e) => setSchedForm({ ...schedForm, weight_category: e.target.value })}
+                placeholder="e.g. -60 kg / Open Weight"
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Age Category
+              </label>
+              <input
+                type="text"
+                value={schedForm.age_category}
+                onChange={(e) => setSchedForm({ ...schedForm, age_category: e.target.value })}
+                placeholder="e.g. 12-17 yrs / Senior"
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm"
+              />
+            </div>
+          </div>
+
+          {schedMatch?.status !== "Completed" && (
+            <div>
+              <label className="block text-xs font-bold uppercase text-zinc-600 mb-1">
+                Match Status
+              </label>
+              <select
+                value={schedForm.status}
+                onChange={(e) => setSchedForm({ ...schedForm, status: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-zinc-300 text-sm font-bold bg-white"
+              >
+                <option value="Scheduled">Upcoming</option>
+                <option value="Live">Live</option>
+                <option value="Paused">Paused</option>
+                <option value="Postponed">Postponed</option>
+              </select>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setSchedModalOpen(false)}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-100 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingSched}
+              className="px-5 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer disabled:opacity-60"
+            >
+              {savingSched ? "Saving..." : "Save Schedule"}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

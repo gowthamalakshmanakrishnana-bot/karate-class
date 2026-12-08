@@ -24,6 +24,7 @@ from .models import (
     TournamentGenerateBracket,
     TournamentMatchConfirm,
     TournamentMatchCorrect,
+    TournamentMatchScheduleUpdate,
     TournamentMatchScoreUpdate,
     TournamentPairingsUpdate,
     TournamentPublishUpdate,
@@ -191,6 +192,65 @@ def _recompute_round_statuses(conn: sqlite3.Connection, tournament_id: int) -> N
         conn.execute(
             "UPDATE tournament_rounds SET status = ? WHERE id = ?",
             (new_status, rnd["id"]),
+        )
+
+
+def _assign_default_match_schedules(conn: sqlite3.Connection, tournament_id: int) -> None:
+    """Assign sequential match_number, default scheduled_time, weight_category, and age_category."""
+    rows = _dict_rows(
+        conn.execute(
+            """
+            SELECT m.id, m.match_number, m.scheduled_time, m.weight_category, m.age_category,
+                   tc.name AS category_name, tc.age_group AS category_age_group,
+                   rs.age AS red_age, bs.age AS blue_age
+            FROM tournament_matches m
+            LEFT JOIN tournament_categories tc ON m.category_id = tc.id
+            LEFT JOIN students rs ON m.red_student_id = rs.id
+            LEFT JOIN students bs ON m.blue_student_id = bs.id
+            WHERE m.tournament_id = ? AND m.is_bye = 0
+            ORDER BY m.round_number ASC, COALESCE(m.category_id, 0) ASC, m.match_order ASC, m.id ASC
+            """,
+            (tournament_id,),
+        ).fetchall()
+    )
+    used_nums = {int(r["match_number"]) for r in rows if int(r.get("match_number") or 0) > 0}
+    next_num = 1
+    for r in rows:
+        m_num = int(r.get("match_number") or 0)
+        if m_num <= 0:
+            while next_num in used_nums:
+                next_num += 1
+            m_num = next_num
+            used_nums.add(m_num)
+
+        sched_time = (r.get("scheduled_time") or "").strip()
+        if not sched_time:
+            total_mins = 9 * 60 + (m_num - 1) * 10
+            hh = (total_mins // 60) % 24
+            mm = total_mins % 60
+            sched_time = f"{hh:02d}:{mm:02d}"
+
+        weight_cat = (r.get("weight_category") or "").strip() or "Open Weight"
+
+        age_cat = (r.get("age_category") or "").strip()
+        if not age_cat or age_cat == "Open Age":
+            cat_age = (r.get("category_age_group") or "").strip()
+            if cat_age and cat_age != "All Ages":
+                age_cat = cat_age
+            elif r.get("red_age") is not None:
+                age_cat = _age_group_for(int(r["red_age"]))
+            elif r.get("blue_age") is not None:
+                age_cat = _age_group_for(int(r["blue_age"]))
+            else:
+                age_cat = age_cat or "Open Age"
+
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET match_number = ?, scheduled_time = ?, weight_category = ?, age_category = ?
+            WHERE id = ?
+            """,
+            (m_num, sched_time, weight_cat, age_cat, r["id"]),
         )
 
 
@@ -954,8 +1014,10 @@ def get_tournament_detail(
             conn.execute(
                 """
                 SELECT m.*,
-                       rs.name AS red_name, rs.student_code AS red_code, rs.belt_rank AS red_belt, rs.photo_url AS red_photo,
-                       bs.name AS blue_name, bs.student_code AS blue_code, bs.belt_rank AS blue_belt, bs.photo_url AS blue_photo,
+                       COALESCE(tr.round_name, '') AS round_name,
+                       COALESCE(tc.name, 'Open Division') AS division_name,
+                       rs.name AS red_name, rs.student_code AS red_code, rs.belt_rank AS red_belt, rs.photo_url AS red_photo, rs.age AS red_age,
+                       bs.name AS blue_name, bs.student_code AS blue_code, bs.belt_rank AS blue_belt, bs.photo_url AS blue_photo, bs.age AS blue_age,
                        ws.name AS winner_name,
                        COALESCE(ms.red_score, 0) AS red_score,
                        COALESCE(ms.blue_score, 0) AS blue_score,
@@ -974,12 +1036,15 @@ def get_tournament_detail(
                        COALESCE(ms.timer_started_at, '') AS timer_started_at,
                        COALESCE(ms.notes, '') AS score_notes
                 FROM tournament_matches m
+                LEFT JOIN tournament_rounds tr ON m.round_id = tr.id
+                LEFT JOIN tournament_categories tc ON m.category_id = tc.id
                 LEFT JOIN students rs ON m.red_student_id = rs.id
                 LEFT JOIN students bs ON m.blue_student_id = bs.id
                 LEFT JOIN students ws ON m.winner_student_id = ws.id
                 LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
                 WHERE m.tournament_id = ?
-                ORDER BY COALESCE(m.category_id, 0) ASC, m.round_number ASC, m.match_order ASC
+                ORDER BY CASE WHEN COALESCE(m.match_number, 0) > 0 THEN m.match_number ELSE 999999 END ASC,
+                         COALESCE(m.category_id, 0) ASC, m.round_number ASC, m.match_order ASC
                 """,
                 (t["match_duration_seconds"], tournament_id),
             ).fetchall()
@@ -989,6 +1054,22 @@ def get_tournament_detail(
             m_item["remaining_seconds"] = clk["remaining_seconds"]
             m_item["timer_state"] = clk["timer_state"]
             m_item["timer_started_at"] = clk["timer_started_at"]
+            m_item["match_number"] = int(m_item.get("match_number") or 0)
+            m_item["scheduled_time"] = m_item.get("scheduled_time") or ""
+            m_item["weight_category"] = (m_item.get("weight_category") or "").strip() or "Open Weight"
+            m_item["age_category"] = (m_item.get("age_category") or "").strip() or "Open Age"
+
+        next_up_match = next(
+            (
+                m_item
+                for m_item in matches
+                if not m_item["is_bye"]
+                and m_item["status"] == "Scheduled"
+                and m_item.get("red_student_id")
+                and m_item.get("blue_student_id")
+            ),
+            None,
+        )
 
         results_log = _dict_rows(
             conn.execute(
@@ -1014,6 +1095,7 @@ def get_tournament_detail(
             "participants": participants,
             "rounds": rounds,
             "matches": matches,
+            "next_up_match": next_up_match,
             "results_log": results_log,
         }
     finally:
@@ -1213,6 +1295,7 @@ def start_tournament(
                     (started_match_id, int(t["match_duration_seconds"] or 120)),
                 )
 
+        _assign_default_match_schedules(conn, tournament_id)
         _recompute_round_statuses(conn, tournament_id)
         conn.commit()
         _broadcast_live_update(
@@ -1646,6 +1729,7 @@ def generate_knockout_bracket(
             """,
             (actor["role"], actor["id"], _actor_label(actor), tournament_id),
         )
+        _assign_default_match_schedules(conn, tournament_id)
         conn.commit()
         return {"matches_generated": total_matches}
     finally:
@@ -1746,6 +1830,7 @@ def update_manual_pairings(
             "UPDATE tournaments SET pairing_mode = 'manual', updated_at = datetime('now') WHERE id = ?",
             (tournament_id,),
         )
+        _assign_default_match_schedules(conn, tournament_id)
         _recompute_round_statuses(conn, tournament_id)
         conn.commit()
         return {"message": "Manual pairings updated"}
@@ -2174,6 +2259,119 @@ def start_tournament_match(
         conn.close()
 
 
+@router.put("/api/tournaments/matches/{match_id}/schedule")
+def update_tournament_match_schedule(
+    match_id: int,
+    payload: TournamentMatchScheduleUpdate,
+    actor: Dict[str, Any] = Depends(require_any_admin),
+) -> Dict[str, Any]:
+    """Update match number, match time, weight/age categories, or match status (Upcoming/Live/Postponed)."""
+    conn = get_connection()
+    try:
+        m = conn.execute("SELECT * FROM tournament_matches WHERE id = ?", (match_id,)).fetchone()
+        if not m:
+            raise HTTPException(status_code=404, detail="Match not found.")
+        if m["is_bye"] or m["status"] == "Bye":
+            raise HTTPException(status_code=400, detail="Cannot edit schedule of a Bye slot.")
+
+        lbl = _actor_label(actor)
+        now_iso = _utc_now_iso()
+        new_num = int(payload.match_number) if payload.match_number is not None else int(m["match_number"] or 0)
+        new_time = payload.scheduled_time.strip() if payload.scheduled_time is not None else (m["scheduled_time"] or "")
+        new_weight = (
+            (payload.weight_category.strip() or "Open Weight")
+            if payload.weight_category is not None
+            else ((m["weight_category"] or "").strip() or "Open Weight")
+        )
+        new_age = (
+            (payload.age_category.strip() or "Open Age")
+            if payload.age_category is not None
+            else ((m["age_category"] or "").strip() or "Open Age")
+        )
+
+        new_status = m["status"]
+        if payload.status is not None:
+            requested = "Scheduled" if payload.status == "Upcoming" else payload.status
+            if m["status"] == "Completed" and requested != "Completed":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Completed matches cannot change status here. Use Match Correction if needed.",
+                )
+            if requested == "Live":
+                if not m["red_student_id"] or not m["blue_student_id"]:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Both competitors must be assigned before setting a match Live.",
+                    )
+                t = conn.execute("SELECT * FROM tournaments WHERE id = ?", (m["tournament_id"],)).fetchone()
+                if not t or not bool(t["is_enabled"]):
+                    raise HTTPException(status_code=400, detail="Tournament is disabled.")
+                _pause_other_live_matches(conn, m["tournament_id"], match_id, actor)
+                conn.execute(
+                    """
+                    UPDATE tournaments
+                    SET status = 'Active', is_published = 1, updated_at = datetime('now'),
+                        updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+                    WHERE id = ? AND status != 'Completed'
+                    """,
+                    (actor["role"], actor["id"], lbl, m["tournament_id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO tournament_match_scores (match_id, duration_seconds, timer_state)
+                    VALUES (?, ?, 'Idle')
+                    ON CONFLICT(match_id) DO NOTHING
+                    """,
+                    (match_id, int(t["match_duration_seconds"] or 120)),
+                )
+            new_status = requested
+
+        conn.execute(
+            """
+            UPDATE tournament_matches
+            SET match_number = ?, scheduled_time = ?, weight_category = ?, age_category = ?, status = ?,
+                started_at = CASE WHEN ? = 'Live' THEN COALESCE(NULLIF(started_at, ''), ?) ELSE started_at END,
+                paused_at = CASE WHEN ? = 'Paused' THEN ? WHEN ? IN ('Live', 'Scheduled', 'Postponed') THEN '' ELSE paused_at END,
+                updated_by_role = ?, updated_by_id = ?, updated_by_name = ?
+            WHERE id = ?
+            """,
+            (
+                new_num,
+                new_time,
+                new_weight,
+                new_age,
+                new_status,
+                new_status,
+                now_iso,
+                new_status,
+                now_iso,
+                new_status,
+                actor["role"],
+                actor["id"],
+                lbl,
+                match_id,
+            ),
+        )
+
+        _recompute_round_statuses(conn, m["tournament_id"])
+        conn.commit()
+        _broadcast_live_update(
+            "schedule_updated",
+            {"tournament_id": m["tournament_id"], "match_id": match_id, "status": new_status},
+        )
+        return {
+            "message": "Match schedule updated",
+            "match_id": match_id,
+            "match_number": new_num,
+            "scheduled_time": new_time,
+            "weight_category": new_weight,
+            "age_category": new_age,
+            "status": new_status,
+        }
+    finally:
+        conn.close()
+
+
 @router.post("/api/tournaments/matches/{match_id}/pause")
 def pause_tournament_match(
     match_id: int,
@@ -2442,6 +2640,7 @@ def confirm_tournament_match(
             ),
         )
 
+        _assign_default_match_schedules(conn, m["tournament_id"])
         _recompute_round_statuses(conn, m["tournament_id"])
         _sync_tournament_completion(conn, m["tournament_id"])
         recompute_leaderboard_and_history(conn)
@@ -2612,6 +2811,7 @@ def correct_tournament_match(
             ),
         )
 
+        _assign_default_match_schedules(conn, m["tournament_id"])
         _recompute_round_statuses(conn, m["tournament_id"])
         _sync_tournament_completion(conn, m["tournament_id"])
         recompute_leaderboard_and_history(conn)
@@ -2921,7 +3121,8 @@ def get_public_live_tournaments() -> Dict[str, Any]:
                 conn.execute(
                     f"""
                     SELECT m.id, m.tournament_id, m.category_id, m.round_id, m.round_number,
-                           m.match_order, m.bracket_slot, m.next_match_id, m.next_corner,
+                           m.match_order, m.match_number, m.scheduled_time, m.weight_category, m.age_category,
+                           m.bracket_slot, m.next_match_id, m.next_corner,
                            m.red_student_id, m.blue_student_id,
                            m.winner_student_id, m.loser_student_id, m.winner_corner,
                            m.win_reason, m.is_bye, m.status, m.started_at, m.paused_at, m.confirmed_at,
@@ -2969,7 +3170,8 @@ def get_public_live_tournaments() -> Dict[str, Any]:
                     LEFT JOIN students ws ON m.winner_student_id = ws.id
                     LEFT JOIN tournament_match_scores ms ON m.id = ms.match_id
                     WHERE m.tournament_id IN ({placeholders})
-                    ORDER BY COALESCE(m.category_id, 0) ASC, m.round_number ASC, m.match_order ASC
+                    ORDER BY CASE WHEN COALESCE(m.match_number, 0) > 0 THEN m.match_number ELSE 999999 END ASC,
+                             COALESCE(m.category_id, 0) ASC, m.round_number ASC, m.match_order ASC
                     """,
                     t_ids,
                 ).fetchall()
@@ -2980,6 +3182,10 @@ def get_public_live_tournaments() -> Dict[str, Any]:
                 m_item.update(clk)
                 m_item["is_bye"] = bool(m_item["is_bye"])
                 m_item["use_senshu"] = bool(m_item["use_senshu"])
+                m_item["match_number"] = int(m_item.get("match_number") or 0)
+                m_item["scheduled_time"] = m_item.get("scheduled_time") or ""
+                m_item["weight_category"] = (m_item.get("weight_category") or "").strip() or "Open Weight"
+                m_item["age_category"] = (m_item.get("age_category") or "").strip() or "Open Age"
                 matches_by_t.setdefault(m_item["tournament_id"], []).append(m_item)
                 if m_item["status"] in ("Live", "Paused") and not m_item["is_bye"]:
                     live_matches.append(m_item)
@@ -3032,8 +3238,21 @@ def get_public_live_tournaments() -> Dict[str, Any]:
                     "total_matches": len(non_bye),
                     "completed_matches": sum(1 for m in non_bye if m["status"] == "Completed"),
                     "live_match": next((m for m in non_bye if m["status"] in ("Live", "Paused")), None),
+                    "next_up_match": next(
+                        (
+                            m
+                            for m in non_bye
+                            if m["status"] == "Scheduled"
+                            and m.get("red_student_id")
+                            and m.get("blue_student_id")
+                        ),
+                        None,
+                    ),
                     "upcoming_matches": [
-                        m for m in non_bye if m["status"] == "Scheduled"
+                        m for m in non_bye if m["status"] in ("Scheduled", "Postponed")
+                    ],
+                    "postponed_matches": [
+                        m for m in non_bye if m["status"] == "Postponed"
                     ],
                     "completed_matches_list": [
                         m for m in non_bye if m["status"] == "Completed"

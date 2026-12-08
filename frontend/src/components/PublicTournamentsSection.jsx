@@ -11,6 +11,7 @@ import {
   Trophy,
 } from "lucide-react";
 import StudentAvatar from "./StudentAvatar";
+import MatchScheduleCard from "./MatchScheduleCard";
 import { formatDateNice } from "../utils/format";
 
 function PublicBracketView({ tournament }) {
@@ -221,94 +222,77 @@ export function TournamentDetailCard({ tournament }) {
           </div>
         )}
 
-        {/* Current Match + Upcoming + Completed Summary */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Current Match */}
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-2">
-            <p className="text-[11px] font-black uppercase tracking-wider text-red-600 flex items-center gap-1.5">
-              <Radio className="w-3.5 h-3.5" />
-              Current Match
-            </p>
-            {tournament.live_match ? (
-              <div className="rounded-lg bg-white border border-red-200 p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-bold">
-                  <span className="text-zinc-500">{tournament.live_match.round_name}</span>
-                  <span
-                    className={
-                      tournament.live_match.status === "Paused"
-                        ? "text-amber-600"
-                        : "text-red-600"
-                    }
-                  >
-                    {tournament.live_match.status.toUpperCase()}
-                  </span>
+        {/* Organized Match Schedule Cards */}
+        {(() => {
+          const nonBye = (tournament.matches || []).filter((m) => !m.is_bye);
+          if (nonBye.length === 0) return null;
+          const liveList = nonBye.filter(
+            (m) => m.status === "Live" || m.status === "Paused"
+          );
+          const upList = nonBye.filter(
+            (m) => m.status === "Scheduled" || m.status === "Postponed"
+          );
+          const compList = nonBye.filter((m) => m.status === "Completed");
+          const nextUpId =
+            tournament.next_up_match?.id ||
+            upList.find(
+              (m) => m.status === "Scheduled" && m.red_student_id && m.blue_student_id
+            )?.id ||
+            null;
+
+          return (
+            <div className="space-y-4">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-zinc-700 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-red-600" />
+                Tournament Match Schedule
+              </p>
+
+              {liveList.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-red-600">
+                    1. Currently Live Match
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {liveList.map((m, idx) => (
+                      <MatchScheduleCard key={m.id} match={m} index={idx} />
+                    ))}
+                  </div>
                 </div>
-                <p className="text-xs font-extrabold text-zinc-950">
-                  {tournament.live_match.red_name || "TBD"} ({tournament.live_match.red_score})
-                  <span className="text-zinc-400 mx-1.5">vs</span>
-                  {tournament.live_match.blue_name || "TBD"} ({tournament.live_match.blue_score})
-                </p>
-              </div>
-            ) : (
-              <p className="text-xs text-zinc-500 py-2">No live match active right now.</p>
-            )}
-          </div>
+              )}
 
-          {/* Upcoming Matches */}
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-2">
-            <p className="text-[11px] font-black uppercase tracking-wider text-zinc-700 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5" />
-              Upcoming Matches ({tournament.upcoming_matches.length})
-            </p>
-            {tournament.upcoming_matches.length === 0 ? (
-              <p className="text-xs text-zinc-500 py-2">No upcoming bouts queued.</p>
-            ) : (
-              <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                {tournament.upcoming_matches.slice(0, 6).map((m) => (
-                  <div
-                    key={m.id}
-                    className="rounded-lg bg-white border border-zinc-200 px-2.5 py-1.5 text-xs flex items-center justify-between gap-2"
-                  >
-                    <span className="font-semibold text-zinc-800 truncate">
-                      {m.red_name || "TBD"} vs {m.blue_name || "TBD"}
-                    </span>
-                    <span className="text-[10px] font-bold text-zinc-400 shrink-0">
-                      {m.round_name || `R${m.round_number}`}
-                    </span>
+              {upList.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-blue-700">
+                    2. Upcoming Matches
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {upList.map((m, idx) => (
+                      <MatchScheduleCard
+                        key={m.id}
+                        match={m}
+                        index={idx}
+                        isNextUp={m.id === nextUpId}
+                      />
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+                </div>
+              )}
 
-          {/* Completed Matches */}
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-2">
-            <p className="text-[11px] font-black uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Completed Matches ({tournament.completed_matches_list.length})
-            </p>
-            {tournament.completed_matches_list.length === 0 ? (
-              <p className="text-xs text-zinc-500 py-2">No completed matches yet.</p>
-            ) : (
-              <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                {tournament.completed_matches_list.slice(0, 6).map((m) => (
-                  <div
-                    key={m.id}
-                    className="rounded-lg bg-white border border-zinc-200 px-2.5 py-1.5 text-xs flex items-center justify-between gap-2"
-                  >
-                    <span className="font-bold text-emerald-700 truncate">
-                      {m.winner_name} def.{" "}
-                      {m.winner_corner === "Red" ? m.blue_name : m.red_name}
-                    </span>
-                    <span className="font-black text-[11px] text-zinc-700 shrink-0">
-                      {m.red_score}-{m.blue_score}
-                    </span>
+              {compList.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-emerald-700">
+                    3. Completed Matches
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {compList.map((m, idx) => (
+                      <MatchScheduleCard key={m.id} match={m} index={idx} />
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Full Knockout Bracket */}
         <div className="space-y-2">

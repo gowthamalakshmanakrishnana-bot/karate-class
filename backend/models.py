@@ -308,3 +308,13 @@ class TournamentEnableUpdate(BaseModel):
 class TournamentStartMatchRequest(BaseModel):
     start_timer: bool = False
     duration_seconds: Optional[int] = Field(None, ge=10, le=3600)
+
+
+class TournamentMatchScheduleUpdate(BaseModel):
+    match_number: Optional[int] = Field(None, ge=1, le=9999)
+    scheduled_time: Optional[str] = Field(None, max_length=20)
+    weight_category: Optional[str] = Field(None, max_length=60)
+    age_category: Optional[str] = Field(None, max_length=60)
+    status: Optional[
+        Literal["Scheduled", "Upcoming", "Live", "Paused", "Postponed"]
+    ] = None

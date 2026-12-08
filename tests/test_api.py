@@ -43,6 +43,7 @@ from backend.models import (  # noqa: E402
     TournamentGenerateBracket,
     TournamentMatchConfirm,
     TournamentMatchCorrect,
+    TournamentMatchScheduleUpdate,
     TournamentPublishUpdate,
     TournamentRegisterParticipants,
     TournamentSettingsUpdate,
@@ -1047,6 +1048,111 @@ def test_live_kumite_homepage_timer_and_progression():
     # Clean up temporary test tournaments
     tour_api.delete_tournament(w_id, actor=master_actor)
     tour_api.delete_tournament(m_id, actor=master_actor)
+
+
+def test_kumite_match_schedule_and_status_lifecycle():
+    master_res = api.master_login(LoginRequest(username="master1", password="MasterPassword123"))
+    master_actor = _actor_from_token(master_res["token"])
+
+    existing = api.list_students(
+        search=None, batch_id=None, gender=None, status="Active", created_by_admin_id=None, actor=master_actor
+    )
+    need = max(0, 4 - len(existing))
+    for idx in range(need):
+        api.create_student(
+            StudentCreate(
+                student_code=f"SCH-9{idx}",
+                name=f"Schedule Fighter {idx}",
+                age=15,
+                gender="Male",
+                phone=f"933330000{idx}",
+                joining_date="2026-12-01",
+                belt_rank="Brown Belt",
+                monthly_fee=1500,
+                status="Active",
+            ),
+            actor=master_actor,
+        )
+    fighters = api.list_students(
+        search=None, batch_id=None, gender=None, status="Active", created_by_admin_id=None, actor=master_actor
+    )[:4]
+    f_ids = [s["id"] for s in fighters]
+
+    t_det = tour_api.create_tournament(
+        TournamentCreate(
+            name="Monthly Schedule Open",
+            tournament_type="Monthly",
+            scheduled_date="2026-12-20",
+            pairing_mode="manual",
+            is_enabled=True,
+            is_published=True,
+        ),
+        actor=master_actor,
+    )
+    tid = t_det["tournament"]["id"]
+    tour_api.register_participants(tid, TournamentRegisterParticipants(student_ids=f_ids), actor=master_actor)
+    tour_api.generate_knockout_bracket(
+        tid, TournamentGenerateBracket(pairing_mode="manual", ordered_student_ids=f_ids), actor=master_actor
+    )
+
+    detail = tour_api.get_tournament_detail(tid, actor=master_actor)
+    non_bye = [m for m in detail["matches"] if not m["is_bye"]]
+    assert len(non_bye) == 3
+    # Auto-assigned match numbers, times, weight and age categories
+    assert [m["match_number"] for m in non_bye] == [1, 2, 3]
+    assert non_bye[0]["scheduled_time"] == "09:00"
+    assert non_bye[0]["weight_category"] == "Open Weight"
+    assert non_bye[0]["age_category"] != ""
+
+    m1, m2, m3 = non_bye
+    # Edit schedule fields + postpone match 2 (Admin/Master Admin only)
+    upd = tour_api.update_tournament_match_schedule(
+        m2["id"],
+        TournamentMatchScheduleUpdate(
+            match_number=2,
+            scheduled_time="10:30",
+            weight_category="-60 kg",
+            age_category="Under 18",
+            status="Postponed",
+        ),
+        actor=master_actor,
+    )
+    assert upd["status"] == "Postponed"
+    assert upd["weight_category"] == "-60 kg"
+    assert upd["age_category"] == "Under 18"
+
+    # Start Tournament activates first scheduled bout (m1) as LIVE
+    started = tour_api.start_tournament(tid, actor=master_actor)
+    assert started["started_match_id"] == m1["id"]
+
+    pub = tour_api.get_public_live_tournaments()
+    mt = [t for t in pub["monthly_tournaments"] if t["id"] == tid][0]
+    assert mt["live_match"]["id"] == m1["id"]
+    assert mt["live_match"]["status"] == "Live"
+    assert len(mt["postponed_matches"]) == 1
+    assert mt["postponed_matches"][0]["id"] == m2["id"]
+
+    # Restore postponed m2 to Upcoming -> automatically becomes next_up_match after m1 completes
+    tour_api.update_tournament_match_schedule(
+        m2["id"],
+        TournamentMatchScheduleUpdate(status="Upcoming"),
+        actor=master_actor,
+    )
+    conf = tour_api.confirm_tournament_match(
+        m1["id"],
+        TournamentMatchConfirm(red_score=3, blue_score=1, red_ippon=1, blue_yuko=1, win_reason="Points"),
+        actor=master_actor,
+    )
+    assert conf["winner_student_id"] == m1["red_student_id"]
+
+    pub_after = tour_api.get_public_live_tournaments()
+    mt_after = [t for t in pub_after["monthly_tournaments"] if t["id"] == tid][0]
+    assert mt_after["completed_matches_list"][0]["id"] == m1["id"]
+    assert mt_after["completed_matches_list"][0]["winner_name"] == m1["red_name"]
+    assert mt_after["next_up_match"]["id"] == m2["id"]
+
+    # Clean up test tournament
+    tour_api.delete_tournament(tid, actor=master_actor)
 
 
 def test_frontend_dist_exists():

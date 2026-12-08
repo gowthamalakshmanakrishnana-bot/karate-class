@@ -298,6 +298,11 @@ export const api = {
     request(`/tournaments/matches/${matchId}/resume`, { method: "POST" }),
   finishTournamentMatchTimer: (matchId) =>
     request(`/tournaments/matches/${matchId}/finish`, { method: "POST" }),
+  updateTournamentMatchSchedule: (matchId, data) =>
+    request(`/tournaments/matches/${matchId}/schedule`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
   confirmTournamentMatch: (matchId, data) =>
     request(`/tournaments/matches/${matchId}/confirm`, {
       method: "POST",

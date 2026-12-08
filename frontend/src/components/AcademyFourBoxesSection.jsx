@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import StudentAvatar from "./StudentAvatar";
+import MatchScheduleCard from "./MatchScheduleCard";
 import { TournamentDetailCard } from "./PublicTournamentsSection";
 import { formatDateNice, formatTime12h, WEEKDAYS } from "../utils/format";
 
@@ -145,6 +146,7 @@ export default function AcademyFourBoxesSection({
   onSelectDay,
 }) {
   const [tournamentFilter, setTournamentFilter] = useState("all"); // all | upcoming | live | completed
+  const [scheduleStatusFilter, setScheduleStatusFilter] = useState("all"); // all | live | upcoming | completed | postponed
   const [selectedTournamentDetail, setSelectedTournamentDetail] = useState(null);
   const [tournamentModalOpen, setTournamentModalOpen] = useState(false);
 
@@ -203,6 +205,42 @@ export default function AcademyFourBoxesSection({
       return true;
     });
   }, [allTournaments, tournamentFilter]);
+
+  const scheduleBuckets = useMemo(() => {
+    const sourceTournaments =
+      filteredTournaments.length > 0 ? filteredTournaments : allTournaments;
+    const allNonBye = [];
+    let nextUpId = null;
+    for (const t of sourceTournaments) {
+      if (!nextUpId && t.next_up_match?.id) {
+        nextUpId = t.next_up_match.id;
+      }
+      for (const m of t.matches || []) {
+        if (!m.is_bye) {
+          allNonBye.push({
+            ...m,
+            scheduled_date: m.scheduled_date || t.scheduled_date,
+            tournament_name: m.tournament_name || t.name,
+          });
+        }
+      }
+    }
+    if (!nextUpId) {
+      const candidate = allNonBye.find(
+        (m) => m.status === "Scheduled" && m.red_student_id && m.blue_student_id
+      );
+      if (candidate) nextUpId = candidate.id;
+    }
+    const live = allNonBye.filter(
+      (m) => m.status === "Live" || m.status === "Paused"
+    );
+    const upcoming = allNonBye.filter(
+      (m) => m.status === "Scheduled" || m.status === "Postponed"
+    );
+    const completed = allNonBye.filter((m) => m.status === "Completed");
+    const postponed = allNonBye.filter((m) => m.status === "Postponed");
+    return { live, upcoming, completed, postponed, nextUpId, total: allNonBye.length };
+  }, [allTournaments, filteredTournaments]);
 
   // BOX 2 DATA: Leaderboard & 1st / 2nd / 3rd Champions (Monthly & Overall)
   const activeRankings = useMemo(() => {
@@ -431,6 +469,131 @@ export default function AcademyFourBoxesSection({
                 })}
               </div>
             )}
+
+            {/* ===============================================================
+                MATCH SCHEDULE AREA (1. Live Match | 2. Upcoming | 3. Completed)
+            ================================================================ */}
+            <div className="pt-4 border-t border-red-200/80 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-zinc-950 text-white flex items-center justify-center shrink-0">
+                    <Calendar className="w-4 h-4 text-red-500" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-black text-zinc-950">
+                      Match Schedule
+                    </h3>
+                    <p className="text-xs text-zinc-600">
+                      Live match status, upcoming schedule cards, categories, and completed bout winners
+                    </p>
+                  </div>
+                </div>
+
+                {scheduleBuckets.total > 0 && (
+                  <div className="flex flex-wrap gap-1 rounded-xl bg-white border border-red-200/70 p-1">
+                    {[
+                      { id: "all", label: `All (${scheduleBuckets.total})` },
+                      { id: "live", label: `Live (${scheduleBuckets.live.length})` },
+                      { id: "upcoming", label: `Upcoming (${scheduleBuckets.upcoming.length})` },
+                      { id: "completed", label: `Completed (${scheduleBuckets.completed.length})` },
+                      ...(scheduleBuckets.postponed.length > 0
+                        ? [{ id: "postponed", label: `Postponed (${scheduleBuckets.postponed.length})` }]
+                        : []),
+                    ].map((sTab) => (
+                      <button
+                        key={sTab.id}
+                        type="button"
+                        onClick={() => setScheduleStatusFilter(sTab.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                          scheduleStatusFilter === sTab.id
+                            ? "bg-red-600 text-white"
+                            : "text-zinc-600 hover:text-zinc-950"
+                        }`}
+                      >
+                        {sTab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {scheduleBuckets.total === 0 ? (
+                <div className="rounded-2xl bg-white/85 border border-dashed border-red-200 p-6 text-center text-xs text-zinc-500 font-medium">
+                  No Kumite match schedule is active yet. Once an Admin clicks <strong>Start Tournament</strong>, all scheduled bouts appear here automatically.
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {/* 1. Currently Live Match */}
+                  {(scheduleStatusFilter === "all" || scheduleStatusFilter === "live") &&
+                    scheduleBuckets.live.length > 0 && (
+                      <div className="space-y-2.5">
+                        <p className="text-xs font-black uppercase tracking-widest text-red-600 flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5 animate-pulse" />
+                          1. Currently Live Match
+                        </p>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                          {scheduleBuckets.live.map((m, idx) => (
+                            <MatchScheduleCard key={m.id} match={m} index={idx} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* 2. Upcoming Matches */}
+                  {(scheduleStatusFilter === "all" ||
+                    scheduleStatusFilter === "upcoming" ||
+                    scheduleStatusFilter === "postponed") && (
+                    <div className="space-y-2.5">
+                      <p className="text-xs font-black uppercase tracking-widest text-blue-700 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5" />
+                        2.{" "}
+                        {scheduleStatusFilter === "postponed"
+                          ? "Postponed Matches"
+                          : "Upcoming Matches"}
+                      </p>
+                      {(scheduleStatusFilter === "postponed"
+                        ? scheduleBuckets.postponed
+                        : scheduleBuckets.upcoming
+                      ).length === 0 ? (
+                        <p className="text-xs text-zinc-500 bg-white/80 rounded-xl border border-zinc-200 p-3.5">
+                          No upcoming matches queued right now.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                          {(scheduleStatusFilter === "postponed"
+                            ? scheduleBuckets.postponed
+                            : scheduleBuckets.upcoming
+                          ).map((m, idx) => (
+                            <MatchScheduleCard
+                              key={m.id}
+                              match={m}
+                              index={idx}
+                              isNextUp={m.id === scheduleBuckets.nextUpId}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 3. Completed Matches */}
+                  {(scheduleStatusFilter === "all" || scheduleStatusFilter === "completed") &&
+                    scheduleBuckets.completed.length > 0 && (
+                      <div className="space-y-2.5">
+                        <p className="text-xs font-black uppercase tracking-widest text-emerald-700 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          3. Completed Matches
+                        </p>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                          {scheduleBuckets.completed.map((m, idx) => (
+                            <MatchScheduleCard key={m.id} match={m} index={idx} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                </div>
+              )}
+            </div>
           </div>
         </article>
 

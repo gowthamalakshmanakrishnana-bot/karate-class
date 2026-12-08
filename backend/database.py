@@ -311,6 +311,14 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE tournament_matches ADD COLUMN started_at TEXT NOT NULL DEFAULT '';")
     if "paused_at" not in tm_cols:
         conn.execute("ALTER TABLE tournament_matches ADD COLUMN paused_at TEXT NOT NULL DEFAULT '';")
+    if "match_number" not in tm_cols:
+        conn.execute("ALTER TABLE tournament_matches ADD COLUMN match_number INTEGER NOT NULL DEFAULT 0;")
+    if "scheduled_time" not in tm_cols:
+        conn.execute("ALTER TABLE tournament_matches ADD COLUMN scheduled_time TEXT NOT NULL DEFAULT '';")
+    if "weight_category" not in tm_cols:
+        conn.execute("ALTER TABLE tournament_matches ADD COLUMN weight_category TEXT NOT NULL DEFAULT '';")
+    if "age_category" not in tm_cols:
+        conn.execute("ALTER TABLE tournament_matches ADD COLUMN age_category TEXT NOT NULL DEFAULT '';")
 
     tms_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tournament_match_scores)").fetchall()}
     if "timer_state" not in tms_cols:
@@ -325,7 +333,8 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
     tm_sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tournament_matches'"
     ).fetchone()
-    if tm_sql_row and "'Paused'" not in (tm_sql_row["sql"] or ""):
+    tm_sql_txt = tm_sql_row["sql"] if tm_sql_row else ""
+    if tm_sql_row and ("'Paused'" not in tm_sql_txt or "'Postponed'" not in tm_sql_txt):
         conn.execute("PRAGMA foreign_keys = OFF;")
         conn.executescript(
             """
@@ -336,6 +345,10 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
                 round_id INTEGER NOT NULL REFERENCES tournament_rounds(id) ON DELETE CASCADE,
                 round_number INTEGER NOT NULL,
                 match_order INTEGER NOT NULL DEFAULT 0,
+                match_number INTEGER NOT NULL DEFAULT 0,
+                scheduled_time TEXT NOT NULL DEFAULT '',
+                weight_category TEXT NOT NULL DEFAULT '',
+                age_category TEXT NOT NULL DEFAULT '',
                 bracket_slot TEXT NOT NULL DEFAULT '',
                 next_match_id INTEGER REFERENCES tournament_matches_new(id) ON DELETE SET NULL,
                 next_corner TEXT NOT NULL DEFAULT '' CHECK (next_corner IN ('', 'Red', 'Blue')),
@@ -346,7 +359,7 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
                 winner_corner TEXT NOT NULL DEFAULT 'None' CHECK (winner_corner IN ('None', 'Red', 'Blue')),
                 win_reason TEXT NOT NULL DEFAULT '',
                 is_bye INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Bye')),
+                status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Postponed', 'Bye')),
                 started_at TEXT NOT NULL DEFAULT '',
                 paused_at TEXT NOT NULL DEFAULT '',
                 confirmed_at TEXT NOT NULL DEFAULT '',
@@ -360,6 +373,7 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
             );
             INSERT INTO tournament_matches_new (
                 id, tournament_id, category_id, round_id, round_number, match_order,
+                match_number, scheduled_time, weight_category, age_category,
                 bracket_slot, next_match_id, next_corner, red_student_id, blue_student_id,
                 winner_student_id, loser_student_id, winner_corner, win_reason, is_bye,
                 status, started_at, paused_at, confirmed_at, created_at,
@@ -368,6 +382,7 @@ def _ensure_extra_columns_sqlite(conn: sqlite3.Connection) -> None:
             )
             SELECT
                 id, tournament_id, category_id, round_id, round_number, match_order,
+                COALESCE(match_number, 0), COALESCE(scheduled_time, ''), COALESCE(weight_category, ''), COALESCE(age_category, ''),
                 bracket_slot, next_match_id, next_corner, red_student_id, blue_student_id,
                 winner_student_id, loser_student_id, winner_corner, win_reason, is_bye,
                 status, COALESCE(started_at, ''), COALESCE(paused_at, ''), confirmed_at, created_at,
@@ -485,9 +500,35 @@ def _init_postgres(conn: PgCompatConnection) -> None:
         "ALTER TABLE public.students ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE public.fee_payments ADD COLUMN IF NOT EXISTS pending_amount DOUBLE PRECISION NOT NULL DEFAULT 0;",
         "ALTER TABLE public.kumite_matches ADD COLUMN IF NOT EXISTS tournament_id INTEGER REFERENCES public.tournaments(id) ON DELETE SET NULL;",
+        "ALTER TABLE public.tournament_matches ADD COLUMN IF NOT EXISTS match_number INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE public.tournament_matches ADD COLUMN IF NOT EXISTS scheduled_time TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE public.tournament_matches ADD COLUMN IF NOT EXISTS weight_category TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE public.tournament_matches ADD COLUMN IF NOT EXISTS age_category TEXT NOT NULL DEFAULT '';",
     ]
     for stmt in alter_statements:
         conn.execute(stmt)
+
+    conn.executescript(
+        """
+        DO $$
+        DECLARE c_name TEXT;
+        BEGIN
+            SELECT conname INTO c_name
+            FROM pg_constraint
+            WHERE conrelid = 'public.tournament_matches'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%status%'
+              AND pg_get_constraintdef(oid) NOT LIKE '%Postponed%'
+            LIMIT 1;
+            IF c_name IS NOT NULL THEN
+                EXECUTE format('ALTER TABLE public.tournament_matches DROP CONSTRAINT %I', c_name);
+                ALTER TABLE public.tournament_matches
+                    ADD CONSTRAINT tournament_matches_status_check
+                    CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Postponed', 'Bye'));
+            END IF;
+        END $$;
+        """
+    )
 
     realtime_migration = BASE_DIR / "supabase" / "migrations" / "003_live_tournament_realtime.sql"
     if realtime_migration.exists():
@@ -761,6 +802,10 @@ def _init_sqlite(conn: sqlite3.Connection) -> None:
             round_id INTEGER NOT NULL REFERENCES tournament_rounds(id) ON DELETE CASCADE,
             round_number INTEGER NOT NULL,
             match_order INTEGER NOT NULL DEFAULT 0,
+            match_number INTEGER NOT NULL DEFAULT 0,
+            scheduled_time TEXT NOT NULL DEFAULT '',
+            weight_category TEXT NOT NULL DEFAULT '',
+            age_category TEXT NOT NULL DEFAULT '',
             bracket_slot TEXT NOT NULL DEFAULT '',
             next_match_id INTEGER REFERENCES tournament_matches(id) ON DELETE SET NULL,
             next_corner TEXT NOT NULL DEFAULT '' CHECK (next_corner IN ('', 'Red', 'Blue')),
@@ -771,7 +816,7 @@ def _init_sqlite(conn: sqlite3.Connection) -> None:
             winner_corner TEXT NOT NULL DEFAULT 'None' CHECK (winner_corner IN ('None', 'Red', 'Blue')),
             win_reason TEXT NOT NULL DEFAULT '',
             is_bye INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Bye')),
+            status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (status IN ('Scheduled', 'Live', 'Paused', 'Completed', 'Postponed', 'Bye')),
             started_at TEXT NOT NULL DEFAULT '',
             paused_at TEXT NOT NULL DEFAULT '',
             confirmed_at TEXT NOT NULL DEFAULT '',
